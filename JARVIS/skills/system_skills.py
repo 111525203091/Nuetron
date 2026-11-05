@@ -259,7 +259,7 @@ class SystemSkills:
 
         # 4. Fallback cmd start
         try:
-            subprocess.Popen(f'start "" "{target_str}"', shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.Popen(['cmd.exe', '/c', 'start', '', target_str], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return True
         except Exception:
             return False
@@ -466,7 +466,7 @@ class SystemSkills:
                 if not success:
                     # Fallback to explorer shell
                     import subprocess
-                    subprocess.Popen(f'explorer.exe "shell:AppsFolder\\{app_id}"', shell=True)
+                    subprocess.Popen(['explorer.exe', f'shell:AppsFolder\\{app_id}'])
                     success = True
 
             if success:
@@ -498,26 +498,44 @@ class SystemSkills:
         except Exception as e:
             return f"Error: {str(e)}"
 
-    @staticmethod
-    def run_command(command: str) -> str:
-        """Execute a shell command and return output."""
-        try:
-            result = subprocess.run(
-                command, shell=True,
-                capture_output=True, text=True,
-                timeout=30
-            )
-            output = result.stdout or result.stderr or "(no output)"
-            return output[:2000]  # Limit output
-        except subprocess.TimeoutExpired:
-            return "Command timed out after 30 seconds."
-        except Exception as e:
-            return f"Command error: {str(e)}"
+    @classmethod
+    def run_command(cls, command: str) -> str:
+        """Execute a shell command via run_terminal_command with safety filters."""
+        res = cls.run_terminal_command(command, timeout=30)
+        output = res.get("stdout") or res.get("stderr") or "(no output)"
+        return output[:2000]
 
     # ─── File Operations ──────────────────────────────────────────────────────
 
-    @staticmethod
-    def list_directory(path: str = ".") -> str:
+    # ─── File Security Boundaries ─────────────────────────────────────────────
+    _BLOCKED_FILE_PATTERNS = {
+        ".env", ".env.example", "id_rsa", "id_ed25519", "id_ecdsa", "known_hosts",
+        "credentials", "secrets", "passwords", "sam", "system", "ntuser.dat",
+        "memory.json", "tasks.json", ".git", ".bash_history", ".zsh_history"
+    }
+
+    @classmethod
+    def _is_path_safe(cls, path_obj: Path) -> tuple[bool, str]:
+        """Verify that a path does not target sensitive files, system hives, or credentials."""
+        try:
+            resolved = path_obj.resolve()
+            # 1. Check filename against blocked patterns
+            name_lower = resolved.name.lower()
+            if name_lower in cls._BLOCKED_FILE_PATTERNS or name_lower.startswith(".env"):
+                return False, f"⛔ ACCESS DENIED: Reading '{resolved.name}' is restricted by Ultron Security Protocol."
+
+            # 2. Check for sensitive file extensions or hidden credential folders
+            for part in resolved.parts:
+                part_lower = part.lower()
+                if part_lower in cls._BLOCKED_FILE_PATTERNS or (part_lower.startswith(".ssh") or part_lower.startswith(".aws")):
+                    return False, "⛔ ACCESS DENIED: Path targets a restricted directory."
+
+            return True, ""
+        except Exception as e:
+            return False, f"Path validation error: {str(e)}"
+
+    @classmethod
+    def list_directory(cls, path: str = ".") -> str:
         """List contents of a directory."""
         try:
             p = Path(path).expanduser()
@@ -530,11 +548,19 @@ class SystemSkills:
             
             lines = [f"Contents of {p.resolve()}:", ""]
             for d in dirs:
-                lines.append(f"📁 {d.name}/")
+                # Mask sensitive directories
+                if d.name.lower() in cls._BLOCKED_FILE_PATTERNS:
+                    lines.append(f"📁 {d.name}/ [PROTECTED]")
+                else:
+                    lines.append(f"📁 {d.name}/")
             for f in files:
-                size = f.stat().st_size
-                size_str = f"{size:,} bytes" if size < 1024 else f"{size/1024:.1f} KB" if size < 1024**2 else f"{size/1024**2:.1f} MB"
-                lines.append(f"📄 {f.name} ({size_str})")
+                # Mask sensitive files
+                if f.name.lower() in cls._BLOCKED_FILE_PATTERNS or f.name.lower().startswith(".env"):
+                    lines.append(f"📄 {f.name} [RESTRICTED]")
+                else:
+                    size = f.stat().st_size
+                    size_str = f"{size:,} bytes" if size < 1024 else f"{size/1024:.1f} KB" if size < 1024**2 else f"{size/1024**2:.1f} MB"
+                    lines.append(f"📄 {f.name} ({size_str})")
             
             return "\n".join(lines)
         except PermissionError:
@@ -542,13 +568,19 @@ class SystemSkills:
         except Exception as e:
             return f"Error listing directory: {str(e)}"
 
-    @staticmethod
-    def read_file(path: str) -> str:
-        """Read and return file contents (up to 5000 chars)."""
+    @classmethod
+    def read_file(cls, path: str) -> str:
+        """Read and return file contents (up to 5000 chars) with security boundary checks."""
         try:
             p = Path(path).expanduser()
+            is_safe, reason = cls._is_path_safe(p)
+            if not is_safe:
+                return reason
+
             if not p.exists():
                 return f"File not found: {path}"
+            if p.is_dir():
+                return f"Path is a directory, not a file: {path}"
             if p.stat().st_size > 1_000_000:
                 return "File too large to read (> 1 MB)."
             content = p.read_text(encoding="utf-8", errors="replace")
@@ -558,16 +590,22 @@ class SystemSkills:
         except Exception as e:
             return f"Error reading file: {str(e)}"
 
-    @staticmethod
-    def search_files(query: str, directory: str = ".", extension: str = "*") -> str:
-        """Search for files matching a pattern."""
+    @classmethod
+    def search_files(cls, query: str, directory: str = ".", extension: str = "*") -> str:
+        """Search for files matching a pattern with security filtering."""
         try:
             p = Path(directory).expanduser()
             pattern = f"**/*{query}*" if "*" not in query else f"**/{query}"
-            matches = list(p.glob(pattern))[:20]
+            matches = []
+            for m in p.glob(pattern):
+                is_safe, _ = cls._is_path_safe(m)
+                if is_safe:
+                    matches.append(str(m))
+                if len(matches) >= 20:
+                    break
             if not matches:
                 return f"No files found matching '{query}' in {directory}"
-            return "\n".join(str(m) for m in matches)
+            return "\n".join(matches)
         except Exception as e:
             return f"Search error: {str(e)}"
 

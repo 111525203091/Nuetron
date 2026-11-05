@@ -1,3 +1,8 @@
-JARVIS/ .env
-JARVIS/ .env
-JARVIS/ .env
+.env
+*.env
+JARVIS/.env
+JARVIS/data/
+JARVIS/**/__pycache__/
+__pycache__/
+*.pyc
+ultron_tunnel.log

@@ -47,9 +47,9 @@ class IntentParser:
         # Direct CLI commands
         (r"^(?:ipconfig|ifconfig|dir|ls|ping\b|whoami|git\b|pip\b|npm\b|npx\b|node\b|python\b|curl\b|systeminfo|tasklist|netstat|tree\b|echo\b|cat\b|type\b|mkdir\b|rmdir\b)(?:[\s].*)?$", "run_terminal", {"raw_target": True}),
 
-        # App control (GUI apps, websites, tools)
-        (r"(?:^|\b)(?:can you\s+|could you\s+|please\s+|ultron\s+|jarvis\s+)?(?:open|launch|start)\s+(?:up\s+|the\s+|app\s+|application\s+)?([a-zA-Z0-9\s._\-+]+?)(?:\s+(?:app|application|browser|for me|please))?$", "open_app", {"group": 1}),
-        (r"(?:^|\b)(?:can you\s+|could you\s+|please\s+|ultron\s+|jarvis\s+)?(?:close|kill|quit|exit|terminate)\s+(?:the\s+|app\s+|application\s+)?([a-zA-Z0-9\s._\-+]+?)(?:\s+(?:app|application|for me|please))?$", "close_app", {"group": 1}),
+        # App control (GUI apps, websites, tools) — bounded to avoid ReDoS
+        (r"^(?:(?:can you|could you|please|ultron|jarvis)\s+)*(?:open|launch|start)\s+(?:up\s+|the\s+|app\s+|application\s+)?([a-zA-Z0-9._\-+ ]{1,60}?)(?:\s+(?:app|application|browser|for me|please))*$", "open_app", {"group": 1}),
+        (r"^(?:(?:can you|could you|please|ultron|jarvis)\s+)*(?:close|kill|quit|exit|terminate)\s+(?:the\s+|app\s+|application\s+)?([a-zA-Z0-9._\-+ ]{1,60}?)(?:\s+(?:app|application|for me|please))*$", "close_app", {"group": 1}),
 
 
         # Search
@@ -131,8 +131,13 @@ class IntentParser:
         Parse user input into an Intent.
         Returns an Intent with action='chat' if no pattern matches.
         """
-        text_clean = text.strip()
+        text_clean = text.strip() if isinstance(text, str) else str(text or "")
         text_lower = text_clean.lower()
+
+        # Security & Performance: Inputs over 400 chars are conversational prompts or code,
+        # route directly to AI brain without expensive regex scanning
+        if len(text_clean) > 400:
+            return Intent(action="chat", target="", params={}, raw=text_clean)
 
         for pattern, action, config in cls.PATTERNS:
             match = re.search(pattern, text_lower, re.IGNORECASE)

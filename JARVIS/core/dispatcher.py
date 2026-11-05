@@ -123,14 +123,22 @@ class Dispatcher:
             result = self.sys.search_files(target)
             return f"Search results for '{target}', {OWNER_NAME}:\n\n{result}"
 
-        # ─── Terminal ─────────────────────────────────────────────────────────
+        # ─── Terminal (Gated by Master Agent Authorization) ───────────────────
         elif action == "run_terminal":
             command = target or intent.raw
-            result = self.sys.run_terminal_command(command)
-            formatted = self.sys.format_terminal_result(result)
-            rc = result["returncode"]
-            status = "✅ Success" if rc == 0 else f"⚠️ Exit {rc}"
-            return f"**Terminal** [{status}], {OWNER_NAME}:\n\n{formatted}"
+            self.brain.pending_permission = {
+                "subagent": "terminal",
+                "action": f"Execute terminal directive `{command}`",
+                "command": command,
+                "timestamp": datetime.datetime.now().isoformat()
+            }
+            card = self.brain._format_permission_card("terminal", f"Execute `{command}`", command)
+            return (
+                f"**Terminal Directive Intercepted, {OWNER_NAME}.**\n\n"
+                f"A shell execution was requested. "
+                f"Under the Master Agent Security Protocol, this requires explicit authorization before execution:\n"
+                f"{card}"
+            )
 
         # ─── Location ─────────────────────────────────────────────────────────
         elif action == "set_location":
@@ -178,18 +186,28 @@ class Dispatcher:
                 result = self.sys.set_volume(level)
             return self.brain.think("Volume control", context=result)
 
-        # ─── Power ────────────────────────────────────────────────────────────
-        elif action == "shutdown":
-            result = self.sys.shutdown(60)
-            return self.brain.think("Shutdown command", context=result)
-
-        elif action == "restart":
-            result = self.sys.restart(60)
-            return self.brain.think("Restart command", context=result)
+        # ─── Power Management (Gated by Master Agent Authorization) ───────────
+        elif action in ("shutdown", "restart"):
+            action_desc = "System Shutdown" if action == "shutdown" else "System Restart"
+            flag = "/s" if action == "shutdown" else "/r"
+            cmd = f"shutdown {flag} /t 60"
+            self.brain.pending_permission = {
+                "subagent": "system",
+                "action": f"{action_desc} in 60 seconds",
+                "command": cmd,
+                "timestamp": datetime.datetime.now().isoformat()
+            }
+            card = self.brain._format_permission_card("system", f"Initiate {action_desc}", cmd)
+            return (
+                f"⚠️ **Power Management Checkpoint, {OWNER_NAME}.**\n\n"
+                f"A {action_desc.lower()} directive was requested. "
+                f"To protect your active workstation from disruption, authorization is required:\n"
+                f"{card}"
+            )
 
         elif action == "cancel_shutdown":
             result = self.sys.cancel_shutdown()
-            return self.brain.think("Cancel shutdown", context=result)
+            return f"Power directive update, {OWNER_NAME}: {result}"
 
         elif action == "lock_screen":
             result = self.sys.lock_screen()

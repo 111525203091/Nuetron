@@ -4,11 +4,11 @@ JARVIS Web Server — Flask + SocketIO web interface backend
 
 import re
 import threading
-from flask import Flask, render_template, request, jsonify
+from flask import Flask, render_template, request, jsonify, make_response
 from flask_cors import CORS
 from flask_socketio import SocketIO, emit
 
-from core.config import WEB_HOST, WEB_PORT, JARVIS_NAME, OWNER_NAME
+from core.config import WEB_HOST, WEB_PORT, JARVIS_NAME, OWNER_NAME, ULTRON_SECURITY_TOKEN
 from core.brain import JarvisBrain
 from core.intent_parser import IntentParser
 from core.dispatcher import Dispatcher
@@ -30,6 +30,9 @@ def to_speech(text: str) -> str:
 
     # 2. Remove inline code
     text = re.sub(r'`[^`]+`', '', text)
+
+    # 2b. Strip HTML tags (including permission cards)
+    text = re.sub(r'<[^>]+>', ' ', text)
 
     # 3. Strip markdown links — keep label only
     text = re.sub(r'\[([^\]]+)\]\([^)]+\)', r'\1', text)
@@ -119,9 +122,17 @@ app = Flask(
     template_folder=str(_WEB_DIR / "templates"),
     static_folder=str(_WEB_DIR / "static")
 )
-app.config["SECRET_KEY"] = "jarvis-secret-42"
-CORS(app)
-socketio = SocketIO(app, cors_allowed_origins="*", async_mode="threading")
+app.config["SECRET_KEY"] = ULTRON_SECURITY_TOKEN
+
+# ─── CORS & WebSocket Protection ──────────────────────────────────────────────
+# Permitted local origin domains
+_ALLOWED_ORIGINS = [
+    f"http://127.0.0.1:{WEB_PORT}",
+    f"http://localhost:{WEB_PORT}",
+    f"http://{WEB_HOST}:{WEB_PORT}",
+]
+CORS(app, origins=_ALLOWED_ORIGINS, supports_credentials=True)
+socketio = SocketIO(app, cors_allowed_origins=_ALLOWED_ORIGINS, async_mode="threading")
 
 
 def init_web(brain: JarvisBrain, dispatcher: Dispatcher, voice=None):
@@ -132,10 +143,34 @@ def init_web(brain: JarvisBrain, dispatcher: Dispatcher, voice=None):
     _voice = voice
 
 
+def is_request_authorized() -> bool:
+    """
+    Verify that an incoming request possesses a valid security token
+    or an authentic session cookie. Protects against external unauthorized access and CSRF.
+    """
+    auth_header = request.headers.get("X-Ultron-Token") or request.headers.get("Authorization")
+    if auth_header:
+        token = auth_header.replace("Bearer ", "").strip()
+        if token == ULTRON_SECURITY_TOKEN:
+            return True
+
+    if request.cookies.get("ultron_session") == ULTRON_SECURITY_TOKEN:
+        return True
+
+    return False
+
+
 @app.route("/")
 def index():
-    """Serve the main web interface."""
-    return render_template("index.html", jarvis_name=JARVIS_NAME, owner_name=OWNER_NAME)
+    """Serve the main web interface with session authorization."""
+    resp = make_response(render_template(
+        "index.html",
+        jarvis_name=JARVIS_NAME,
+        owner_name=OWNER_NAME,
+        security_token=ULTRON_SECURITY_TOKEN
+    ))
+    resp.set_cookie("ultron_session", ULTRON_SECURITY_TOKEN, httponly=True, samesite="Lax")
+    return resp
 
 
 @app.route("/signalhouse")
@@ -198,8 +233,12 @@ def tasks():
 
 @app.route("/api/terminal", methods=["POST"])
 def terminal():
-    """Execute a shell command and return structured output."""
-    data = request.get_json()
+    """Execute a shell command and return structured output (Requires Authorization)."""
+    if not is_request_authorized():
+        log.warning("Blocked unauthorized access attempt to /api/terminal from %s", request.remote_addr)
+        return jsonify({"error": "Unauthorized: Missing or invalid security token."}), 403
+
+    data = request.get_json() or {}
     command = (data.get("command") or "").strip()
     cwd = data.get("cwd", None)
 

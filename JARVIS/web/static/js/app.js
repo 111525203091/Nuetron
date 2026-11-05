@@ -4,6 +4,12 @@
 
 'use strict';
 
+// ─── Security Token Helper ────────────────────────────────────
+function getUltronToken() {
+  const meta = document.querySelector('meta[name="ultron-token"]');
+  return meta ? meta.getAttribute('content') : '';
+}
+
 // ─── State ────────────────────────────────────────────────────
 const state = {
   socket: null,
@@ -260,7 +266,10 @@ function sendMessage(text) {
     // Socket disconnected: instant HTTP fallback so user is never ignored
     fetch('/api/chat', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Ultron-Token': getUltronToken()
+      },
       body: JSON.stringify(payload)
     })
     .then(r => r.json())
@@ -277,6 +286,26 @@ function sendMessage(text) {
     });
   }
 }
+
+// ─── Subagent Permission Resolution ───────────────────────────
+window.grantPermission = function(granted) {
+  // Disable clicked buttons on the card immediately for clean UX
+  const activeCards = document.querySelectorAll('.permission-card');
+  activeCards.forEach(card => {
+    const btns = card.querySelectorAll('.perm-btn');
+    btns.forEach(b => {
+      b.disabled = true;
+      b.style.opacity = '0.5';
+      b.style.pointerEvents = 'none';
+    });
+  });
+
+  if (granted) {
+    sendMessage("Approve and execute directive");
+  } else {
+    sendMessage("Deny and abort directive");
+  }
+};
 
 function appendMessage(role, text, isError = false, attachedFiles = []) {
   // Hide welcome message
@@ -1132,9 +1161,13 @@ function initTerminal() {
     appendTermLine('system', '⏳ Executing...');
 
     try {
+      const token = getUltronToken();
       const res = await fetch('/api/terminal', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Ultron-Token': token
+        },
         body: JSON.stringify({ command: cmd, cwd: currentCwd }),
       });
       const data = await res.json();
