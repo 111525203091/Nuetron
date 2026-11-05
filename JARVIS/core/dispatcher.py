@@ -39,7 +39,7 @@ class Dispatcher:
         if action == "get_time":
             import datetime as _dt
             now = _dt.datetime.now()
-            return f"The current time is **{now.strftime('%I:%M:%S %p')}**, {OWNER_NAME}."
+            return f"It's **{now.strftime('%I:%M %p')}** right now, {OWNER_NAME}."
 
         elif action == "get_date":
             import datetime as _dt
@@ -49,53 +49,53 @@ class Dispatcher:
         # ─── System Info ──────────────────────────────────────────────────────
         elif action == "get_system_info":
             info = self.sys.get_system_info()
-            return f"System telemetry report, {OWNER_NAME}:\n\n{info}"
+            return f"Here's how your system is looking right now, {OWNER_NAME}:\n\n{info}"
 
         elif action == "get_uptime":
             info = self.sys.get_uptime()
-            return f"{info}, {OWNER_NAME}."
+            return f"Your PC has been up for {info}, {OWNER_NAME}."
 
         elif action == "get_processes":
             info = self.sys.get_running_processes()
-            return f"Top processes, {OWNER_NAME}:\n\n{info}"
+            return f"Here are the most active apps running right now, {OWNER_NAME}:\n\n{info}"
 
         elif action == "get_network_info":
             info = self.sys.get_network_info()
-            return f"Network status, {OWNER_NAME}:\n\n{info}"
+            return f"Here's your current network status, {OWNER_NAME}:\n\n{info}"
 
         # ─── Web / Info ───────────────────────────────────────────────────────
         elif action == "get_public_ip":
             info = self.web.get_public_ip()
-            return f"{info}, {OWNER_NAME}."
+            return f"Your public IP address is {info}, {OWNER_NAME}."
 
         elif action == "check_internet":
             info = self.web.check_internet()
-            return f"Uplink telemetry, {OWNER_NAME}: {info}"
+            return f"Your connection looks solid, {OWNER_NAME}: {info}"
 
         elif action == "search_web":
             query = target or intent.raw
             info = self.web.search_web(query, open_browser=False)
-            return f"Search telemetry for **{query}**, {OWNER_NAME}:\n\n{info}"
+            return f"Here's what I found for **{query}**, {OWNER_NAME}:\n\n{info}"
 
         elif action == "open_url":
             url = target or intent.raw
             result = self.web.open_url(url)
-            return f"{result}, {OWNER_NAME}."
+            return f"Opening that link for you now, {OWNER_NAME}."
 
         elif action == "wikipedia":
             query = target or intent.raw
             info = self.web.wikipedia_search(query)
-            return f"Database dossier for **{query}**, {OWNER_NAME}:\n\n{info}"
+            return f"Here's what Wikipedia has on **{query}**, {OWNER_NAME}:\n\n{info}"
 
         elif action == "get_weather":
             city = target or "London"
             info = self.web.get_weather(city)
-            return f"Atmospheric report for **{city}**, {OWNER_NAME}:\n\n{info}"
+            return f"Here's the weather forecast for **{city}**, {OWNER_NAME}:\n\n{info}"
 
         elif action == "get_news":
             topic = target or ""
             info = self.web.get_news(topic)
-            return f"Intelligence briefing, {OWNER_NAME}:\n\n{info}"
+            return f"Here are the top headlines right now, {OWNER_NAME}:\n\n{info}"
 
         # ─── App Control ──────────────────────────────────────────────────────
         elif action == "open_app":
@@ -107,21 +107,21 @@ class Dispatcher:
         elif action == "close_app":
             app = target
             result = self.sys.close_application(app)
-            return f"Process terminated: **{app}**, {OWNER_NAME}."
+            return f"Closed **{app}** for you, {OWNER_NAME}."
 
         # ─── File Operations ──────────────────────────────────────────────────
         elif action == "list_directory":
             path = target or "."
             result = self.sys.list_directory(path)
-            return f"Directory listing for '{path}', {OWNER_NAME}:\n\n{result}"
+            return f"Here's what's inside '{path}', {OWNER_NAME}:\n\n{result}"
 
         elif action == "read_file":
             result = self.sys.read_file(target)
-            return f"Contents of '{target}', {OWNER_NAME}:\n\n{result}"
+            return f"Here are the contents of '{target}', {OWNER_NAME}:\n\n{result}"
 
         elif action == "search_files":
             result = self.sys.search_files(target)
-            return f"Search results for '{target}', {OWNER_NAME}:\n\n{result}"
+            return f"Here are the matches I found for '{target}', {OWNER_NAME}:\n\n{result}"
 
         # ─── Terminal (Gated by Master Agent Authorization) ───────────────────
         elif action == "run_terminal":
@@ -134,9 +134,7 @@ class Dispatcher:
             }
             card = self.brain._format_permission_card("terminal", f"Execute `{command}`", command)
             return (
-                f"**Terminal Directive Intercepted, {OWNER_NAME}.**\n\n"
-                f"A shell execution was requested. "
-                f"Under the Master Agent Security Protocol, this requires explicit authorization before execution:\n"
+                f"Before I run that command (`{command}`), could you confirm you'd like me to go ahead, {OWNER_NAME}?\n"
                 f"{card}"
             )
 
@@ -152,7 +150,7 @@ class Dispatcher:
 
         elif action == "get_local_weather":
             info = self.web.get_local_weather()
-            return f"Local atmospheric data, {OWNER_NAME}:\n\n{info}"
+            return f"Here's what the weather's doing outside right now, {OWNER_NAME}:\n\n{info}"
 
         # ─── Fetch URL ────────────────────────────────────────────────────────
         elif action == "fetch_url":
@@ -199,19 +197,17 @@ class Dispatcher:
             }
             card = self.brain._format_permission_card("system", f"Initiate {action_desc}", cmd)
             return (
-                f"⚠️ **Power Management Checkpoint, {OWNER_NAME}.**\n\n"
-                f"A {action_desc.lower()} directive was requested. "
-                f"To protect your active workstation from disruption, authorization is required:\n"
+                f"Just double-checking with you before doing anything drastic, {OWNER_NAME}—are you sure you want to {action_desc.lower()} your PC?\n"
                 f"{card}"
             )
 
         elif action == "cancel_shutdown":
             result = self.sys.cancel_shutdown()
-            return f"Power directive update, {OWNER_NAME}: {result}"
+            return f"Cancelled that, {OWNER_NAME}: {result}"
 
         elif action == "lock_screen":
             result = self.sys.lock_screen()
-            return result
+            return f"Locked your workstation, {OWNER_NAME}."
 
         # ─── Tasks & Reminders ────────────────────────────────────────────────
         elif action == "add_reminder":
@@ -236,7 +232,7 @@ class Dispatcher:
         elif action == "remember":
             fact = target or intent.raw
             self.brain.remember(fact)
-            return f"Noted, {OWNER_NAME}. I'll remember that."
+            return f"Got it, {OWNER_NAME}. I'll keep that in mind."
 
         elif action == "get_memory":
             facts = self.brain.memory.get("facts", [])
@@ -248,7 +244,7 @@ class Dispatcher:
         # ─── Reset ────────────────────────────────────────────────────────────
         elif action == "reset_conversation":
             self.brain.reset_conversation()
-            return f"Conversation cleared, {OWNER_NAME}. Ready for new orders."
+            return f"Clean slate, {OWNER_NAME}. What would you like to talk about?"
 
         # ─── Fun ──────────────────────────────────────────────────────────────
         elif action == "tell_joke":

@@ -55,9 +55,10 @@ document.addEventListener('DOMContentLoaded', () => {
     const hour = new Date().getHours();
     const greet = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
     const lines = [
-      `${greet}, Sir. All systems are online and standing by for your orders.`,
-      `${greet}, Sir. Neural intelligence fully operational. What do you require?`,
-      `${greet}, Sir. I have been waiting. Systems are primed and ready.`,
+      `${greet}, Sir! Good to see you. What are we diving into today?`,
+      `${greet}, Sir! Ready whenever you are. What's on your mind?`,
+      `Hey, ${greet.toLowerCase()}, Sir. Hope your day is going great. How can I help?`,
+      `${greet}, Sir! Ready to get to work. What would you like to tackle?`,
     ];
     speakText(lines[Math.floor(Math.random() * lines.length)]);
   }, 1500);
@@ -205,14 +206,14 @@ let _thinkingTimer = null;
 
 // ─── Thinking Indicator ───────────────────────────────────────
 const _thinkingPhrases = [
-  'Processing directive...',
-  'Analyzing...',
-  'Accessing neural matrix...',
-  'Computing response...',
-  'Scanning databases...',
-  'Running calculations...',
-  'Formulating reply...',
-  'Interfacing with cortex...',
+  'Thinking...',
+  'Looking into that...',
+  'Checking on this for you...',
+  'Working on it...',
+  'Putting that together...',
+  'One moment...',
+  'Checking that out...',
+  'Thinking through this...',
 ];
 
 function setThinking(active) {
@@ -301,9 +302,9 @@ window.grantPermission = function(granted) {
   });
 
   if (granted) {
-    sendMessage("Approve and execute directive");
+    sendMessage("Yes, go ahead and run it");
   } else {
-    sendMessage("Deny and abort directive");
+    sendMessage("No, don't run it");
   }
 };
 

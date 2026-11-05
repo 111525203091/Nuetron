@@ -383,12 +383,14 @@ Timezone: Local system time
         return None
 
     def _format_permission_card(self, subagent: str, action: str, command: str) -> str:
-        """Render an Ultron interactive authorization card for the web interface."""
+        """Render a clean, human interactive confirmation card for the web interface."""
         subagent_badge = {
-            "grok": "⚡ xAI GROK SUBAGENT",
-            "claude": "🟣 ANTHROPIC CLAUDE SUBAGENT",
-            "nemotron": "🟢 NVIDIA NEMOTRON SUBAGENT",
-        }.get(subagent.lower(), f"🤖 {subagent.upper()} SUBAGENT")
+            "grok": "⚡ GROK",
+            "claude": "🟣 CLAUDE",
+            "nemotron": "🟢 NEMOTRON",
+            "terminal": "⚡ TERMINAL",
+            "system": "⚙️ SYSTEM",
+        }.get(subagent.lower(), f"💡 {subagent.upper()}")
 
         cmd_html = f'<div class="perm-cmd-box"><code>{command}</code></div>' if command else ""
 
@@ -396,13 +398,13 @@ Timezone: Local system time
             f"\n\n"
             f'<div class="permission-card" data-subagent="{subagent.lower()}" data-command="{command}">\n'
             f'  <div class="perm-badge">{subagent_badge}</div>\n'
-            f'  <div class="perm-header">🛡️ MASTER AGENT PERMISSION GATEWAY</div>\n'
-            f'  <div class="perm-desc">Subagent proposed directive: <strong>{action}</strong></div>\n'
+            f'  <div class="perm-header">Confirmation Needed</div>\n'
+            f'  <div class="perm-desc">Proposed action: <strong>{action}</strong></div>\n'
             f'  {cmd_html}\n'
-            f'  <div class="perm-prompt">Awaiting your command, {OWNER_NAME}. Do you authorize this execution?</div>\n'
+            f'  <div class="perm-prompt">Would you like me to go ahead with this, {OWNER_NAME}?</div>\n'
             f'  <div class="perm-actions">\n'
-            f'    <button class="perm-btn perm-approve" onclick="window.grantPermission(true)">✅ Authorize Directive</button>\n'
-            f'    <button class="perm-btn perm-deny" onclick="window.grantPermission(false)">❌ Deny Directive</button>\n'
+            f'    <button class="perm-btn perm-approve" onclick="window.grantPermission(true)">✅ Yes, proceed</button>\n'
+            f'    <button class="perm-btn perm-deny" onclick="window.grantPermission(false)">❌ No, cancel</button>\n'
             f'  </div>\n'
             f'</div>\n'
         )
@@ -434,11 +436,11 @@ Timezone: Local system time
         if is_approve and not is_deny:
             perm = self.pending_permission
             self.pending_permission = None
-            subagent = perm.get("subagent", "subagent").upper()
+            subagent = perm.get("subagent", "subagent").capitalize()
             action = perm.get("action", "action")
             command = perm.get("command", "")
 
-            log.info("User AUTHORIZED %s subagent action: %s (command: %s)", subagent, action, command)
+            log.info("User confirmed %s action: %s (command: %s)", subagent, action, command)
 
             exec_output = ""
             if command:
@@ -447,24 +449,18 @@ Timezone: Local system time
                 exec_output = SystemSkills.format_terminal_result(exec_res)
 
             reply = (
-                f"**Authorization verified, {OWNER_NAME}.**\n\n"
-                f"Executing directive requested by **{subagent} Subagent** (*{action}*):\n\n"
-                f"{exec_output}\n\n"
-                f"Directive fulfilled under Master Agent oversight."
+                f"You got it, {OWNER_NAME}. Ran that for you:\n\n"
+                f"{exec_output}"
             )
             return reply
 
         elif is_deny:
             perm = self.pending_permission
             self.pending_permission = None
-            subagent = perm.get("subagent", "subagent").upper()
-            action = perm.get("action", "action")
+            subagent = perm.get("subagent", "subagent").capitalize()
 
-            log.info("User DENIED %s subagent action: %s", subagent, action)
-            reply = (
-                f"Understood, {OWNER_NAME}. Authorization **denied** for **{subagent} Subagent** (*{action}*).\n\n"
-                f"The proposed directive has been safely aborted. All system parameters remain unchanged."
-            )
+            log.info("User declined %s action", subagent)
+            reply = f"No problem at all, {OWNER_NAME}—cancelled that. Nothing was changed."
             return reply
 
         # User said something else: clear pending permission to prevent stale lock
@@ -561,15 +557,15 @@ Timezone: Local system time
             import time as _time
             self._quota_cooldown_until = _time.time() + 30
             reply = (
-                f"My cognitive mainframe is momentarily refreshing, {OWNER_NAME}. "
-                f"Operating in local protocol mode. All local system tools, diagnostics, and controls remain active."
+                f"I'm having a brief connection hiccup reaching the cloud servers right now, {OWNER_NAME}, "
+                f"but I'm still right here with you. Your local tools, files, and workstation controls are working smoothly."
             )
 
         # ── 4. Process Subagent Delegations [DELEGATE: <agent>: <task>] ───────
         delegation_matches = list(re.finditer(r"\[DELEGATE:\s*(grok|claude|nemotron)\s*:\s*(.+?)\]", reply, re.DOTALL | re.IGNORECASE))
         if delegation_matches:
             from concurrent.futures import ThreadPoolExecutor, as_completed
-            log.info("Master Agent divided workload into %d subagent delegation(s). Executing concurrently...", len(delegation_matches))
+            log.info("Collaborating with %d specialist(s) concurrently...", len(delegation_matches))
 
             futures_map = {}
             with ThreadPoolExecutor(max_workers=min(len(delegation_matches), 4)) as executor:
@@ -607,14 +603,14 @@ Timezone: Local system time
                             card_html = self._format_permission_card(agent_name, perm_info["action"], perm_info["command"])
 
                         subagent_block = (
-                            f"\n\n> 🤖 **{agent_name.upper()} Subagent Analysis:**\n"
-                            f"> *Directive:* {clean_subtask}\n\n"
+                            f"\n\n> 💡 **{agent_name.capitalize()}'s Perspective:**\n"
+                            f"> *{clean_subtask}*\n\n"
                             f"{clean_output}"
                             f"{card_html}\n"
                         )
                         reply = reply.replace(raw_tag, subagent_block)
                     else:
-                        reply = reply.replace(raw_tag, f"\n\n*[Subagent {agent_name.upper()} unavailable for consultation]*\n\n")
+                        reply = reply.replace(raw_tag, f"\n\n*[{agent_name.capitalize()} wasn't able to respond to that subtask]*\n\n")
 
         # ── 5. Process any direct permission requests from Master Agent ────────
         direct_perm = self._parse_permission_request(reply, default_subagent="Gemini")
