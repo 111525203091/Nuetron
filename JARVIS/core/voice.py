@@ -164,36 +164,60 @@ class VoiceEngine:
             log.error("Unexpected STT error: %s", str(e))
             return None
 
-    def wait_for_wake_word(self, callback=None) -> bool:
+    @staticmethod
+    def extract_after_wake_word(text: str, wake_word: Optional[str] = None) -> Optional[str]:
         """
-        Continuously listen for the wake word.
-        
-        Args:
-            callback: Optional function to call when wake word detected
-        
+        Check if transcribed speech contains a wake word ('hey ultron', 'ultron', etc.).
         Returns:
-            True if wake word detected
+            None if wake word was not detected.
+            "" if only the wake word was spoken.
+            The trailing command string if spoken in one breath (e.g. 'Hey Ultron what time is it').
         """
-        log.info("Waiting for wake word: '%s'", WAKE_WORD)
-        text = self.listen(timeout=5, phrase_limit=5)
-        if text and WAKE_WORD in text.lower():
-            log.info("Wake word detected!")
+        if not text:
+            return None
+        import re as _re
+        ww = (wake_word or WAKE_WORD or "ultron").strip()
+        pattern = rf"(?:^|\b)(?:hey|ok|hi)?\s*{_re.escape(ww)}[,\s:]*(.*)$"
+        m = _re.search(pattern, text.strip(), _re.IGNORECASE)
+        if not m:
+            return None
+        return m.group(1).strip()
+
+    def wait_for_wake_word(self, callback=None) -> Optional[str]:
+        """
+        Listen once for the wake word ('Hey Ultron' / 'Ultron').
+        Returns the trailing command (or '' if bare wake word) when detected, else None.
+        """
+        log.info("Waiting for wake word: 'Hey %s'", WAKE_WORD)
+        text = self.listen(timeout=5, phrase_limit=6)
+        if not text:
+            return None
+        remainder = self.extract_after_wake_word(text)
+        if remainder is not None:
+            log.info("Wake word detected! Remainder='%s'", remainder)
             if callback:
                 callback()
-            return True
-        return False
+            return remainder
+        return None
 
     def is_speaking(self) -> bool:
         """Return True if JARVIS is currently speaking."""
         return self._speaking or not self._speech_queue.empty()
 
     def stop_speaking(self):
-        """Stop current speech."""
+        """Immediately clear queued speech and stop current TTS playback."""
+        while not self._speech_queue.empty():
+            try:
+                self._speech_queue.get_nowait()
+                self._speech_queue.task_done()
+            except queue.Empty:
+                break
         try:
             if self.tts_available:
                 self.tts.stop()
         except Exception:
             pass
+        self._speaking = False
 
     def shutdown(self):
         """Clean up voice engine resources."""

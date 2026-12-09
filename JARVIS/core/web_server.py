@@ -9,6 +9,9 @@ from flask_cors import CORS
 from flask_socketio import SocketIO, emit
 
 from core.config import WEB_HOST, WEB_PORT, JARVIS_NAME, OWNER_NAME, ULTRON_SECURITY_TOKEN
+from core.identity import get_user_profile, get_active_user_name
+from core.audit import get_audit_logger
+from core.settings import get_settings_manager, get_integrations_status
 from core.brain import JarvisBrain
 from core.intent_parser import IntentParser
 from core.dispatcher import Dispatcher
@@ -136,11 +139,23 @@ socketio = SocketIO(app, cors_allowed_origins=_ALLOWED_ORIGINS, async_mode="thre
 
 
 def init_web(brain: JarvisBrain, dispatcher: Dispatcher, voice=None):
-    """Initialize the web server with JARVIS components."""
+    """Initialize the web server with JARVIS components and wire proactive scheduler."""
     global _brain, _dispatcher, _voice
     _brain = brain
     _dispatcher = dispatcher
     _voice = voice
+
+    if dispatcher and hasattr(dispatcher, "proactive"):
+        def _emit_proactive(alert_payload: dict):
+            msg = alert_payload.get("message", "")
+            spoken = to_speech(msg)
+            target = _active_sid
+            if target:
+                socketio.emit("proactive_alert", {"message": msg, "spoken": spoken, "type": alert_payload.get("type", "routine")}, to=target)
+            else:
+                socketio.emit("proactive_alert", {"message": msg, "spoken": spoken, "type": alert_payload.get("type", "routine")})
+        dispatcher.proactive.on_alert = _emit_proactive
+        dispatcher.proactive.start_scheduler(poll_seconds=300)
 
 
 def is_request_authorized() -> bool:
@@ -162,11 +177,13 @@ def is_request_authorized() -> bool:
 
 @app.route("/")
 def index():
-    """Serve the main web interface with session authorization."""
+    """Serve the main web interface with session authorization and active email identity."""
+    profile = get_user_profile().to_dict()
     resp = make_response(render_template(
         "index.html",
         jarvis_name=JARVIS_NAME,
-        owner_name=OWNER_NAME,
+        owner_name=profile["name"],
+        user_email=profile["email"],
         security_token=ULTRON_SECURITY_TOKEN
     ))
     resp.set_cookie("ultron_session", ULTRON_SECURITY_TOKEN, httponly=True, samesite="Lax")
@@ -182,9 +199,10 @@ def signalhouse():
 @app.route("/api/chat", methods=["POST"])
 def chat():
     """HTTP endpoint for chat (non-WebSocket)."""
-    data = request.get_json() or {}
-    user_input = data.get("message", "").strip()
-    files = data.get("files", [])
+    data = request.get_json(silent=True) or {}
+    raw_msg = data.get("message", "")
+    user_input = (raw_msg if isinstance(raw_msg, str) else str(raw_msg or "")).strip()
+    files = data.get("files") if isinstance(data.get("files"), list) else []
 
     if not user_input and not files:
         return jsonify({"error": "Empty message"}), 400
@@ -205,17 +223,230 @@ def chat():
 
 @app.route("/api/status")
 def status():
-    """Return JARVIS system status with structured metrics."""
+    """Return Ultron system status, active email identity, and metrics."""
     from skills.system_skills import SystemSkills
+    profile = get_user_profile().to_dict()
     metrics = SystemSkills.get_system_metrics()
     return jsonify({
         "online": True,
         "name": JARVIS_NAME,
-        "owner": OWNER_NAME,
-        "model": "Gemini 3.5 Flash Lite",
+        "owner": profile["name"],
+        "email": profile["email"],
+        "model": "Gemini Brain + NVIDIA Nemotron Worker",
         "metrics": metrics,
         # keep 'system' string for backward compat with chat skill
         "system": SystemSkills.get_system_info(),
+    })
+
+
+@app.route("/api/profile", methods=["GET", "POST"])
+def user_profile():
+    """Get or update the active user email (updates how Ultron addresses the user)."""
+    prof = get_user_profile()
+    if request.method == "POST":
+        if not is_request_authorized():
+            return jsonify({"error": "Unauthorized"}), 403
+        data = request.get_json(silent=True) or {}
+        email = (data.get("email") or "").strip()
+        display_name = (data.get("name") or "").strip() or None
+        if not email:
+            prof.clear_email()
+            return jsonify({"ok": True, "profile": prof.to_dict()})
+        ok, res = prof.set_email(email, display_name=display_name)
+        if not ok:
+            return jsonify({"ok": False, "error": res}), 400
+        get_audit_logger().record("profile_updated", f"Active email set to {email}", stage="observe")
+        return jsonify({"ok": True, "profile": prof.to_dict()})
+    return jsonify({"ok": True, "profile": prof.to_dict()})
+
+
+@app.route("/api/stop", methods=["POST"])
+def api_stop():
+    """Kill switch endpoint: immediately halts TTS and active brain work."""
+    if not is_request_authorized():
+        return jsonify({"error": "Unauthorized"}), 403
+    if _voice:
+        _voice.stop_speaking()
+    msg = _brain.trigger_stop("Web HUD Kill Switch") if _brain else "Stopped."
+    socketio.emit("stopped", {"message": msg})
+    return jsonify({"ok": True, "message": msg})
+
+
+@app.route("/api/audit")
+def api_audit():
+    """Return recent agent-loop and action audit entries."""
+    try:
+        limit = min(int(request.args.get("limit", 25)), 100)
+    except ValueError:
+        limit = 25
+    return jsonify({"entries": get_audit_logger().recent(limit)})
+
+
+@app.route("/api/memory", methods=["GET", "POST", "DELETE"])
+def api_memory():
+    """Query, store, or forget Phase 2 SQLite long-term memories."""
+    ltm = _brain.memory_store.long_term
+    if request.method == "GET":
+        query = (request.args.get("q") or "").strip()
+        category = (request.args.get("category") or "").strip().lower() or None
+        if query:
+            items = ltm.search(query, limit=10, category=category)
+        else:
+            items = ltm.list_memories(category=category, limit=50)
+        return jsonify({"ok": True, "memories": items, "stats": ltm.stats()})
+
+    if not is_request_authorized():
+        return jsonify({"error": "Unauthorized"}), 403
+
+    data = request.get_json(silent=True) or {}
+    if request.method == "POST":
+        content = (data.get("content") or "").strip()
+        category = (data.get("category") or "").strip().lower() or None
+        if not content:
+            return jsonify({"ok": False, "error": "Memory content is required."}), 400
+        item = _brain.remember(content, category=category)
+        return jsonify({"ok": True, "memory": item, "stats": ltm.stats()})
+
+    # DELETE: forget by id or semantic query
+    target = (data.get("id") or data.get("query") or "").strip() if not isinstance(data.get("id"), int) else str(data.get("id"))
+    if not target:
+        return jsonify({"ok": False, "error": "Provide 'id' or 'query' to forget."}), 400
+    deleted = _brain.forget(target)
+    return jsonify({"ok": True, "deleted": deleted, "stats": ltm.stats()})
+
+
+@app.route("/api/tools", methods=["GET", "POST"])
+def api_tools():
+    """List typed Phase 3 tool schemas or execute a tool via ToolRegistry."""
+    if request.method == "GET":
+        return jsonify({"ok": True, "tools": _dispatcher.registry.list_schemas()})
+
+    if not is_request_authorized():
+        return jsonify({"error": "Unauthorized"}), 403
+
+    data = request.get_json(silent=True) or {}
+    name = (data.get("tool") or data.get("name") or "").strip()
+    args = data.get("args") if isinstance(data.get("args"), dict) else {}
+    confirmed = bool(data.get("confirmed", False))
+    res = _dispatcher.registry.execute(name, args=args, confirmed=confirmed)
+    return jsonify(res), (200 if res.get("ok") or res.get("requires_confirmation") else 400)
+
+
+@app.route("/api/permissions", methods=["GET", "POST", "DELETE"])
+def api_permissions():
+    """View, grant, or revoke least-privilege local folder access."""
+    from skills.system_skills import SystemSkills
+    if request.method == "GET":
+        return jsonify({"ok": True, "allowed_folders": SystemSkills.list_allowed_folders()})
+
+    if not is_request_authorized():
+        return jsonify({"error": "Unauthorized"}), 403
+
+    data = request.get_json(silent=True) or {}
+    folder = (data.get("folder") or "").strip()
+    if request.method == "POST":
+        ok, msg = SystemSkills.allow_folder(folder)
+        return jsonify({"ok": ok, "message": msg, "allowed_folders": SystemSkills.list_allowed_folders()}), (200 if ok else 400)
+
+    msg = SystemSkills.revoke_folder(folder)
+    return jsonify({"ok": True, "message": msg, "allowed_folders": SystemSkills.list_allowed_folders()})
+
+
+@app.route("/api/briefing", methods=["GET", "POST"])
+def api_briefing():
+    """Generate a Morning Briefing or update briefing news topics."""
+    if request.method == "POST":
+        if not is_request_authorized():
+            return jsonify({"error": "Unauthorized"}), 403
+        data = request.get_json(silent=True) or {}
+        topics = data.get("topics")
+        if isinstance(topics, list):
+            saved = _dispatcher.proactive.set_topics(topics)
+            return jsonify({"ok": True, "topics": saved})
+        return jsonify({"ok": False, "error": "Provide 'topics' list."}), 400
+
+    use_llm = request.args.get("raw", "").lower() not in ("1", "true")
+    briefing = _dispatcher.proactive.build_morning_briefing(use_llm=use_llm)
+    return jsonify({"ok": True, "briefing": briefing, "topics": _dispatcher.proactive.get_topics()})
+
+
+@app.route("/api/proactive", methods=["GET", "POST"])
+def api_proactive():
+    """Fetch proactive routine/task alerts or update proactive preferences."""
+    if request.method == "POST":
+        if not is_request_authorized():
+            return jsonify({"error": "Unauthorized"}), 403
+        data = request.get_json(silent=True) or {}
+        updated = _dispatcher.proactive.update_settings(data)
+        return jsonify({"ok": True, "settings": updated})
+
+    alerts = _dispatcher.proactive.check_routine_alerts()
+    return jsonify({"ok": True, "alerts": alerts, "settings": _dispatcher.proactive.settings})
+
+
+@app.route("/api/settings", methods=["GET", "POST"])
+def api_settings():
+    """Phase 5 settings API for voice, personality, proactive preferences, and integrations."""
+    mgr = get_settings_manager()
+    if request.method == "POST":
+        if not is_request_authorized():
+            return jsonify({"error": "Unauthorized"}), 403
+        data = request.get_json(silent=True) or {}
+        updated = mgr.update(data)
+        if isinstance(data.get("proactive"), dict) and _dispatcher and hasattr(_dispatcher, "proactive"):
+            _dispatcher.proactive.update_settings(data["proactive"])
+        get_audit_logger().record("settings_updated", "Updated Ultron settings via HUD", stage="observe")
+        return jsonify({
+            "ok": True,
+            "settings": updated,
+            "proactive": _dispatcher.proactive.settings if _dispatcher and hasattr(_dispatcher, "proactive") else {},
+            "integrations": get_integrations_status(),
+        })
+
+    return jsonify({
+        "ok": True,
+        "settings": mgr.to_dict(),
+        "profile": get_user_profile().to_dict(),
+        "proactive": _dispatcher.proactive.settings if _dispatcher and hasattr(_dispatcher, "proactive") else {},
+        "integrations": get_integrations_status(),
+    })
+
+
+@app.route("/api/dashboard")
+def api_dashboard():
+    """Aggregated Phase 5 dashboard snapshot: status, recent actions, memory, permissions, integrations."""
+    from skills.system_skills import SystemSkills
+    profile = get_user_profile().to_dict()
+    metrics = SystemSkills.get_system_metrics()
+    ltm = _brain.memory_store.long_term if _brain else None
+    proactive = _dispatcher.proactive if (_dispatcher and hasattr(_dispatcher, "proactive")) else None
+
+    return jsonify({
+        "ok": True,
+        "status": {
+            "online": True,
+            "name": JARVIS_NAME,
+            "owner": profile["name"],
+            "email": profile["email"],
+            "kill_switch": _brain.kill_switch.is_triggered() if (_brain and hasattr(_brain, "kill_switch")) else False,
+            "pending_permission": bool(_brain and _brain.pending_permission),
+            "metrics": metrics,
+        },
+        "recent_actions": get_audit_logger().recent(20),
+        "memory": {
+            "stats": ltm.stats() if ltm else {},
+            "items": ltm.list_memories(limit=25) if ltm else [],
+        },
+        "permissions": {
+            "allowed_folders": SystemSkills.list_allowed_folders(),
+        },
+        "proactive": {
+            "alerts": proactive.check_routine_alerts(mark_fired=False) if proactive else [],
+            "settings": proactive.settings if proactive else {},
+            "topics": proactive.get_topics() if proactive else [],
+        },
+        "integrations": get_integrations_status(),
+        "settings": get_settings_manager().to_dict(),
     })
 
 
@@ -335,12 +566,24 @@ def on_disconnect():
     log.info("WebSocket client disconnected")
 
 
+@socketio.on("stop")
+def on_stop():
+    """Immediate WebSocket kill switch."""
+    if _voice:
+        _voice.stop_speaking()
+    msg = _brain.trigger_stop("WebSocket Kill Switch") if _brain else "Stopped."
+    emit("stopped", {"message": msg})
+    emit("thinking", {"status": False})
+
+
 @socketio.on("message")
 def on_message(data):
     """Handle real-time chat messages via WebSocket."""
     global _active_sid
-    user_input = data.get("message", "").strip()
-    files = data.get("files", [])
+    data = data if isinstance(data, dict) else {}
+    raw_msg = data.get("message", "")
+    user_input = (raw_msg if isinstance(raw_msg, str) else str(raw_msg or "")).strip()
+    files = data.get("files") if isinstance(data.get("files"), list) else []
     if not user_input and not files:
         return
 
@@ -361,10 +604,10 @@ def on_message(data):
             response = _dispatcher.dispatch(intent, files=files)
         except Exception as e:
             log.error("WebSocket dispatch error: %s", str(e))
-            response = f"I encountered an error, {OWNER_NAME}: {str(e)}"
+            response = f"I encountered an error, {get_active_user_name()}: {str(e)}"
         finally:
             if response is None:
-                response = f"My apologies, {OWNER_NAME}. That request didn't complete. Please try again."
+                response = f"My apologies, {get_active_user_name()}. That request didn't complete. Please try again."
             # spoken = clean natural TTS version; message = full formatted display text
             spoken = to_speech(response)
             target = _active_sid or sid

@@ -448,3 +448,20 @@ class WebSkills:
             return f"**Content from** `{url}`:\n\n{clean}"
         except Exception as e:
             return f"Could not fetch URL '{url}': {str(e)}"
+
+    @classmethod
+    def search_and_summarize(cls, query: str, brain=None) -> str:
+        """Search the web and return a concise summary treating web results strictly as untrusted data."""
+        raw_results = cls.search_web(query, open_browser=False)
+        # Also pull news snippets if DuckDuckGo instant answer returned no abstract
+        if "No instant answer found" in raw_results:
+            news_snippets = cls.get_news(query, count=3)
+            if news_snippets and "Could not fetch news" not in news_snippets:
+                raw_results = f"{raw_results}\n\n{news_snippets}"
+
+        if brain is not None:
+            return brain.think(
+                f"Summarize these search results concisely for the query: {query}",
+                context=raw_results,
+            )
+        return raw_results

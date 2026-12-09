@@ -6,6 +6,7 @@ import os
 import sys
 import platform
 import subprocess
+import json
 import datetime
 import shutil
 import psutil
@@ -14,7 +15,7 @@ from pathlib import Path
 from typing import Optional
 
 from core.logger import log
-from core.config import OWNER_NAME
+from core.config import OWNER_NAME, BASE_DIR, PERMISSIONS_FILE
 
 
 import threading as _threading
@@ -507,28 +508,117 @@ class SystemSkills:
 
     # ─── File Operations ──────────────────────────────────────────────────────
 
-    # ─── File Security Boundaries ─────────────────────────────────────────────
+    # ─── File Security Boundaries & Folder Allowlist ──────────────────────────
     _BLOCKED_FILE_PATTERNS = {
         ".env", ".env.example", "id_rsa", "id_ed25519", "id_ecdsa", "known_hosts",
         "credentials", "secrets", "passwords", "sam", "system", "ntuser.dat",
-        "memory.json", "tasks.json", ".git", ".bash_history", ".zsh_history"
+        "memory.json", "memory.db", "tasks.json", ".git", ".bash_history", ".zsh_history"
     }
 
     @classmethod
-    def _is_path_safe(cls, path_obj: Path) -> tuple[bool, str]:
-        """Verify that a path does not target sensitive files, system hives, or credentials."""
+    def _load_allowed_folders(cls) -> list[str]:
+        """Load user-approved folders from data/permissions.json (defaults to project workspace)."""
+        defaults = [str(BASE_DIR.resolve()), str(BASE_DIR.parent.resolve())]
+        if PERMISSIONS_FILE.exists():
+            try:
+                data = json.loads(PERMISSIONS_FILE.read_text(encoding="utf-8"))
+                folders = data.get("allowed_folders", [])
+                if isinstance(folders, list) and folders:
+                    return folders
+            except Exception:
+                pass
+        return defaults
+
+    @classmethod
+    def _save_allowed_folders(cls, folders: list[str]) -> None:
+        PERMISSIONS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        existing = {}
+        if PERMISSIONS_FILE.exists():
+            try:
+                existing = json.loads(PERMISSIONS_FILE.read_text(encoding="utf-8"))
+            except Exception:
+                existing = {}
+        existing["allowed_folders"] = folders
+        PERMISSIONS_FILE.write_text(json.dumps(existing, indent=2), encoding="utf-8")
+
+    @classmethod
+    def list_allowed_folders(cls) -> list[str]:
+        return cls._load_allowed_folders()
+
+    @classmethod
+    def allow_folder(cls, folder_path: str) -> tuple[bool, str]:
+        """Grant Ultron read/manage permission for a specific local folder (or '*' for all non-restricted)."""
+        raw = (folder_path or "").strip()
+        if raw in ("*", "all", "all folders"):
+            folders = cls._load_allowed_folders()
+            if "*" not in folders:
+                folders.append("*")
+                cls._save_allowed_folders(folders)
+            return True, "All non-sensitive user folders are now permitted."
+
+        p = Path(raw).expanduser().resolve()
+        if not p.exists() or not p.is_dir():
+            return False, f"Folder not found: `{raw}`"
+        folders = cls._load_allowed_folders()
+        p_str = str(p)
+        if p_str not in folders:
+            folders.append(p_str)
+            cls._save_allowed_folders(folders)
+        return True, f"Granted access to `{p_str}`."
+
+    @classmethod
+    def revoke_folder(cls, folder_path: str) -> str:
+        """Revoke previously granted folder access."""
+        raw = (folder_path or "").strip()
+        folders = cls._load_allowed_folders()
+        if raw in ("*", "all", "all folders"):
+            folders = [f for f in folders if f != "*"]
+            cls._save_allowed_folders(folders)
+            return "Revoked wildcard folder access."
+        p_str = str(Path(raw).expanduser().resolve())
+        updated = [f for f in folders if f != p_str]
+        cls._save_allowed_folders(updated)
+        return f"Revoked access to `{p_str}`."
+
+    @classmethod
+    def is_folder_allowed(cls, path_obj: Path) -> bool:
+        """Check whether target path falls inside user-approved folders."""
+        folders = cls._load_allowed_folders()
+        if "*" in folders:
+            return True
         try:
             resolved = path_obj.resolve()
-            # 1. Check filename against blocked patterns
+        except Exception:
+            return False
+        for allowed in folders:
+            try:
+                allowed_p = Path(allowed).resolve()
+                if resolved == allowed_p or resolved.is_relative_to(allowed_p):
+                    return True
+            except Exception:
+                continue
+        return False
+
+    @classmethod
+    def _is_path_safe(cls, path_obj: Path, check_allowlist: bool = True) -> tuple[bool, str]:
+        """Verify path is neither sensitive nor outside user-approved folders."""
+        try:
+            resolved = path_obj.resolve()
+            # 1. Permanently block secrets / system hives regardless of allowlist
             name_lower = resolved.name.lower()
             if name_lower in cls._BLOCKED_FILE_PATTERNS or name_lower.startswith(".env"):
                 return False, f"⛔ ACCESS DENIED: Reading '{resolved.name}' is restricted by Ultron Security Protocol."
 
-            # 2. Check for sensitive file extensions or hidden credential folders
+            # 2. Check for sensitive credential folders
             for part in resolved.parts:
                 part_lower = part.lower()
                 if part_lower in cls._BLOCKED_FILE_PATTERNS or (part_lower.startswith(".ssh") or part_lower.startswith(".aws")):
                     return False, "⛔ ACCESS DENIED: Path targets a restricted directory."
+
+            # 3. Least-privilege folder allowlist check
+            if check_allowlist and not cls.is_folder_allowed(resolved):
+                folder_hint = str(resolved.parent if resolved.is_file() or not resolved.is_dir() else resolved)
+                return False, f"NEEDS_FOLDER_PERMISSION::{folder_hint}"
 
             return True, ""
         except Exception as e:
@@ -536,9 +626,12 @@ class SystemSkills:
 
     @classmethod
     def list_directory(cls, path: str = ".") -> str:
-        """List contents of a directory."""
+        """List contents of an approved directory."""
         try:
             p = Path(path).expanduser()
+            is_safe, reason = cls._is_path_safe(p)
+            if not is_safe:
+                return reason
             if not p.exists():
                 return f"Directory not found: {path}"
             
@@ -592,13 +685,16 @@ class SystemSkills:
 
     @classmethod
     def search_files(cls, query: str, directory: str = ".", extension: str = "*") -> str:
-        """Search for files matching a pattern with security filtering."""
+        """Search for files matching a pattern inside approved directories."""
         try:
             p = Path(directory).expanduser()
+            is_safe_dir, reason = cls._is_path_safe(p)
+            if not is_safe_dir:
+                return reason
             pattern = f"**/*{query}*" if "*" not in query else f"**/{query}"
             matches = []
             for m in p.glob(pattern):
-                is_safe, _ = cls._is_path_safe(m)
+                is_safe, _ = cls._is_path_safe(m, check_allowlist=False)
                 if is_safe:
                     matches.append(str(m))
                 if len(matches) >= 20:
@@ -608,6 +704,56 @@ class SystemSkills:
             return "\n".join(matches)
         except Exception as e:
             return f"Search error: {str(e)}"
+
+    @classmethod
+    def organize_files(cls, directory: str, dry_run: bool = True) -> str:
+        """Sort loose files in an approved folder into type subfolders (Documents, Images, Code, Archives, Media)."""
+        p = Path(directory).expanduser()
+        is_safe, reason = cls._is_path_safe(p)
+        if not is_safe:
+            return reason
+        if not p.exists() or not p.is_dir():
+            return f"Directory not found: {directory}"
+
+        ext_map = {
+            "Images": {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp"},
+            "Documents": {".pdf", ".doc", ".docx", ".txt", ".md", ".csv", ".xlsx", ".pptx"},
+            "Code": {".py", ".js", ".ts", ".html", ".css", ".json", ".yaml", ".yml", ".sh"},
+            "Archives": {".zip", ".tar", ".gz", ".rar", ".7z"},
+            "Media": {".mp3", ".wav", ".mp4", ".mov", ".mkv"},
+        }
+
+        plan: list[tuple[Path, Path]] = []
+        for item in p.iterdir():
+            if not item.is_file():
+                continue
+            if item.name.lower() in cls._BLOCKED_FILE_PATTERNS or item.name.startswith("."):
+                continue
+            ext = item.suffix.lower()
+            bucket = "Other"
+            for folder_name, exts in ext_map.items():
+                if ext in exts:
+                    bucket = folder_name
+                    break
+            dest_dir = p / bucket
+            dest_path = dest_dir / item.name
+            if not dest_path.exists():
+                plan.append((item, dest_path))
+
+        if not plan:
+            return f"Nothing to organize inside `{p.resolve()}`."
+
+        if dry_run:
+            preview = "\n".join(f"• `{src.name}` → `{dst.parent.name}/{dst.name}`" for src, dst in plan[:15])
+            extra = f"\n*...and {len(plan) - 15} more.*" if len(plan) > 15 else ""
+            return f"Preview for `{p.resolve()}` ({len(plan)} file(s)):\n\n{preview}{extra}"
+
+        moved = 0
+        for src, dst in plan:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(src), str(dst))
+            moved += 1
+        return f"Organized {moved} file(s) inside `{p.resolve()}`."
 
     # ─── Clipboard ────────────────────────────────────────────────────────────
 

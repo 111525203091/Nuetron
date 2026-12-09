@@ -8,6 +8,8 @@
   <link rel="icon" type="image/png" href="/static/img/icon-192.png" />
   <meta name="theme-color" content="#ff1744" />
   <meta name="ultron-token" content="{{ security_token }}" />
+  <meta name="ultron-owner" content="{{ owner_name }}" />
+  <meta name="ultron-email" content="{{ user_email }}" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <link rel="stylesheet" href="/static/css/style.css" />
@@ -44,10 +46,15 @@
           <span id="clock">--:--:--</span>
         </div>
         <div class="header-controls">
+          <button class="ctrl-btn profile-pill" id="btn-profile" title="Set your Email Identity">{{ owner_name }}</button>
+          <button class="ctrl-btn" id="btn-dashboard" title="Command Dashboard (Status, Actions & Memory)">📊</button>
+          <button class="ctrl-btn" id="btn-settings" title="Settings (Voice, Personality, Permissions & Integrations)">⚙</button>
           <button class="ctrl-btn" id="btn-install" title="Install ULTRON Desktop App" style="display:none">📥</button>
+          <button class="ctrl-btn" id="btn-wake" title="Toggle 'Hey Ultron' Wake Word">👂</button>
           <button class="ctrl-btn" id="btn-voice" title="Toggle Voice Input">🎤</button>
           <button class="ctrl-btn" id="btn-speak" title="Toggle Voice Output">🔊</button>
           <button class="ctrl-btn" id="btn-voice-settings" title="Ultron Voice Matrix">🎙</button>
+          <button class="ctrl-btn stop-btn" id="btn-stop" title="Stop / Kill Switch (Esc)">🛑</button>
           <button class="ctrl-btn" id="btn-theme" title="Toggle Theme">🌙</button>
           <button class="ctrl-btn" id="btn-fullscreen" title="Fullscreen">⛶</button>
         </div>
@@ -81,6 +88,7 @@
         <div class="sidebar-section">
           <h3 class="sidebar-title">QUICK ACTIONS</h3>
           <div class="quick-actions">
+            <button class="qa-btn" data-cmd="morning briefing">☀️ Briefing</button>
             <button class="qa-btn" data-cmd="system info">⚙ System Info</button>
             <button class="qa-btn" data-cmd="what's the weather?">🌤 Weather</button>
             <button class="qa-btn" data-cmd="latest news">📰 News</button>
@@ -92,6 +100,8 @@
             <button class="qa-btn" id="qa-terminal">⚡ Terminal</button>
             <button class="qa-btn" data-cmd="where am i">📍 Location</button>
             <button class="qa-btn" data-cmd="local weather">🌦 Local Weather</button>
+            <button class="qa-btn" id="qa-dashboard">📊 Dashboard</button>
+            <button class="qa-btn" id="qa-settings">⚙ Settings</button>
           </div>
         </div>
 
@@ -103,6 +113,66 @@
 
       <!-- ── Chat Area ───────────────────────────────────────── -->
       <main class="chat-area">
+        <!-- ── Futuristic Dashboard View (Phase 5) ──────────── -->
+        <section id="dashboard-view" class="dashboard-view hidden">
+          <div class="dash-topbar">
+            <div class="dash-heading">
+              <span class="dash-badge">COMMAND HUD</span>
+              <h2>NEURAL CORE TELEMETRY</h2>
+            </div>
+            <div class="dash-actions">
+              <button class="dash-btn" id="dash-refresh">↻ Refresh</button>
+              <button class="dash-btn dash-btn-primary" id="dash-back-chat">💬 Back to Chat</button>
+            </div>
+          </div>
+
+          <div class="dash-grid">
+            <!-- Status Card -->
+            <div class="dash-card dash-status-card">
+              <div class="dash-card-header">
+                <h3>⚡ CORE STATUS</h3>
+                <span class="dash-pill dash-pill-ok" id="dash-online-pill">ONLINE</span>
+              </div>
+              <div class="dash-kv-grid" id="dash-status-grid"></div>
+              <div class="dash-integrations-mini" id="dash-integrations-mini"></div>
+            </div>
+
+            <!-- Recent Actions / Audit Feed -->
+            <div class="dash-card dash-audit-card">
+              <div class="dash-card-header">
+                <h3>🛡 RECENT ACTIONS &amp; AUDIT LOG</h3>
+                <span class="dash-count" id="dash-audit-count">0 events</span>
+              </div>
+              <div class="dash-audit-list" id="dash-audit-list"></div>
+            </div>
+
+            <!-- Long-Term Memory Explorer -->
+            <div class="dash-card dash-memory-card">
+              <div class="dash-card-header">
+                <h3>🧠 LONG-TERM MEMORY</h3>
+                <span class="dash-count" id="dash-mem-count">0 memories</span>
+              </div>
+              <div class="dash-mem-toolbar">
+                <input type="text" id="dash-mem-search" class="hud-input" placeholder="Semantic search memories..." />
+                <select id="dash-mem-cat" class="hud-select">
+                  <option value="">All categories</option>
+                  <option value="preference">Preference</option>
+                  <option value="habit">Habit</option>
+                  <option value="person">Person</option>
+                  <option value="project">Project</option>
+                  <option value="fact">Fact</option>
+                </select>
+                <button class="dash-btn" id="dash-mem-search-btn">Search</button>
+              </div>
+              <div class="dash-mem-add">
+                <input type="text" id="dash-mem-new" class="hud-input" placeholder="Teach Ultron something new (e.g. I prefer dark roast coffee)..." />
+                <button class="dash-btn dash-btn-primary" id="dash-mem-add-btn">+ Remember</button>
+              </div>
+              <div class="dash-mem-list" id="dash-mem-list"></div>
+            </div>
+          </div>
+        </section>
+
         <div class="chat-messages" id="chat-messages">
           <div class="welcome-msg">
             <div class="plasma-orb-wrapper">
@@ -110,7 +180,7 @@
               <div class="plasma-orb-ring"></div>
             </div>
             <h2>READY TO ROLL</h2>
-            <p>Hey, <strong>{{ owner_name }}</strong>! What are we working on today?</p>
+            <p>Hey, <strong id="welcome-owner">{{ owner_name }}</strong>! What are we working on today?</p>
           </div>
         </div>
 
@@ -151,7 +221,7 @@
             </div>
           </div>
           <div class="input-hints">
-            <span>Try: "run: dir" · "where am i" · "local weather" · attach images or code · "open chrome"</span>
+            <span>Say "Hey Ultron" (👂) · Hold Space or 🎤 for Push-to-Talk · Esc or "stop" to pause · attach files</span>
           </div>
         </div>
       </main>
@@ -210,6 +280,129 @@
     </div>
   </div>
 
+
+  <!-- ── Phase 5 Unified Settings Modal ──────────────────────── -->
+  <div id="settings-overlay" class="settings-overlay hidden">
+    <div class="settings-panel">
+      <div class="settings-header">
+        <span class="settings-title">⚙ ULTRON SYSTEM SETTINGS</span>
+        <button class="settings-close" id="settings-close">✕</button>
+      </div>
+      <div class="settings-tabs">
+        <button class="stab active" data-tab="voice">🎙 Voice</button>
+        <button class="stab" data-tab="personality">🧠 Personality</button>
+        <button class="stab" data-tab="permissions">🛡 Permissions</button>
+        <button class="stab" data-tab="integrations">🔌 Integrations</button>
+      </div>
+
+      <div class="settings-body">
+        <!-- Voice Tab -->
+        <div class="stab-pane active" data-pane="voice">
+          <div class="set-row">
+            <label class="set-toggle"><input type="checkbox" id="set-voice-out" /> Enable Voice Output (TTS)</label>
+            <label class="set-toggle"><input type="checkbox" id="set-wake-word" /> Listen for "Hey Ultron" Wake Word</label>
+          </div>
+          <div class="voice-field">
+            <label for="set-voice-select">Browser Voice Model:</label>
+            <select id="set-voice-select" class="voice-dropdown"></select>
+          </div>
+          <div class="voice-field">
+            <div class="voice-field-header">
+              <label for="set-voice-pitch">Pitch Depth:</label>
+              <span id="set-pitch-val">0.72</span>
+            </div>
+            <input type="range" id="set-voice-pitch" min="0.5" max="1.2" step="0.02" value="0.72" class="voice-slider" />
+          </div>
+          <div class="voice-field">
+            <div class="voice-field-header">
+              <label for="set-voice-rate">Cadence Speed:</label>
+              <span id="set-rate-val">0.86</span>
+            </div>
+            <input type="range" id="set-voice-rate" min="0.6" max="1.3" step="0.02" value="0.86" class="voice-slider" />
+          </div>
+          <div class="voice-actions">
+            <button id="set-test-voice" class="voice-test-btn">▶ Test Voice</button>
+            <button id="set-save-voice" class="dash-btn dash-btn-primary">Save Voice Settings</button>
+          </div>
+        </div>
+
+        <!-- Personality Tab -->
+        <div class="stab-pane" data-pane="personality">
+          <div class="set-grid-2">
+            <div class="voice-field">
+              <label for="set-user-email">Active User Email (Identity):</label>
+              <input type="email" id="set-user-email" class="hud-input" placeholder="you@example.com" />
+            </div>
+            <div class="voice-field">
+              <label for="set-persona-style">Persona Style:</label>
+              <select id="set-persona-style" class="hud-select">
+                <option value="calm_witty">Calm &amp; Dryly Witty (Default)</option>
+                <option value="concise_exec">Executive Concise</option>
+                <option value="warm_mentor">Warm &amp; Collaborative</option>
+                <option value="technical_peer">Senior Technical Peer</option>
+              </select>
+            </div>
+            <div class="voice-field">
+              <label for="set-conciseness">Detail Level:</label>
+              <select id="set-conciseness" class="hud-select">
+                <option value="concise">Concise (Voice-first)</option>
+                <option value="balanced">Balanced</option>
+                <option value="detailed">Detailed</option>
+              </select>
+            </div>
+            <div class="voice-field">
+              <label for="set-humor">Wit Level:</label>
+              <select id="set-humor" class="hud-select">
+                <option value="dry_wit">Dry Wit (Default)</option>
+                <option value="minimal">Minimal / Straight</option>
+                <option value="playful">Playful</option>
+              </select>
+            </div>
+          </div>
+          <div class="voice-field">
+            <label for="set-custom-directive">Custom Persona Preference (Optional):</label>
+            <input type="text" id="set-custom-directive" class="hud-input" placeholder="e.g. Give Python examples using dataclasses..." />
+          </div>
+          <div class="voice-actions">
+            <button id="set-save-personality" class="dash-btn dash-btn-primary">Save Identity &amp; Personality</button>
+          </div>
+        </div>
+
+        <!-- Permissions Tab -->
+        <div class="stab-pane" data-pane="permissions">
+          <p class="set-hint">Least-privilege folder allowlist: Ultron can only browse, summarize, or organize folders you explicitly grant below. Sensitive files (`.env`, SSH keys) remain strictly blocked.</p>
+          <div class="dash-mem-add">
+            <input type="text" id="set-perm-folder" class="hud-input" placeholder="Enter local folder path to allow (e.g. C:\Users\You\Documents)..." />
+            <button id="set-perm-add" class="dash-btn dash-btn-primary">+ Allow Folder</button>
+          </div>
+          <div id="set-perm-list" class="perm-folder-list"></div>
+        </div>
+
+        <!-- Integrations & Proactive Tab -->
+        <div class="stab-pane" data-pane="integrations">
+          <div id="set-integrations-list" class="integrations-grid"></div>
+          <hr class="hud-divider" />
+          <div class="set-row">
+            <label class="set-toggle"><input type="checkbox" id="set-proactive-enabled" /> Proactive Routine Alerts</label>
+            <label class="set-toggle"><input type="checkbox" id="set-suggestions-enabled" /> Subtle Next-Step Suggestions</label>
+          </div>
+          <div class="set-grid-2">
+            <div class="voice-field">
+              <label for="set-briefing-topics">Morning Briefing Topics (comma separated):</label>
+              <input type="text" id="set-briefing-topics" class="hud-input" placeholder="technology, AI, cybersecurity" />
+            </div>
+            <div class="voice-field">
+              <label for="set-cooldown-turns">Suggestion Cooldown (turns):</label>
+              <input type="number" id="set-cooldown-turns" min="1" max="10" value="3" class="hud-input" />
+            </div>
+          </div>
+          <div class="voice-actions">
+            <button id="set-save-proactive" class="dash-btn dash-btn-primary">Save Proactive Preferences</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <!-- ── Location Widget ────────────────────────────────────── -->
   <div id="location-widget" class="location-widget hidden">

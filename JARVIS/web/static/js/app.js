@@ -10,16 +10,26 @@ function getUltronToken() {
   return meta ? meta.getAttribute('content') : '';
 }
 
+function getMetaValue(name, fallback = '') {
+  const meta = document.querySelector(`meta[name="${name}"]`);
+  return meta ? (meta.getAttribute('content') || fallback) : fallback;
+}
+
 // ─── State ────────────────────────────────────────────────────
 const state = {
   socket: null,
   isThinking: false,
   voiceOutputEnabled: true,
   voiceInputActive: false,
+  wakeWordEnabled: false,
+  pttActive: false,
   recognition: null,
+  wakeRecognition: null,
   theme: 'dark',
   msgHistory: [],
   pendingFiles: [],
+  ownerName: getMetaValue('ultron-owner', 'Sir'),
+  userEmail: getMetaValue('ultron-email', ''),
 };
 
 // ─── DOM Refs ─────────────────────────────────────────────────
@@ -48,17 +58,19 @@ document.addEventListener('DOMContentLoaded', () => {
   initTerminal();
   initLocation();
   initPlasmaRingOrb();
+  initDashboard();
+  initSettingsModal();
   restoreChatHistory();
 
   // Speak greeting after voices load (delay to ensure SpeechSynthesis is ready)
   setTimeout(() => {
     const hour = new Date().getHours();
     const greet = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
+    const who = state.ownerName || 'Sir';
     const lines = [
-      `${greet}, Sir! Good to see you. What are we diving into today?`,
-      `${greet}, Sir! Ready whenever you are. What's on your mind?`,
-      `Hey, ${greet.toLowerCase()}, Sir. Hope your day is going great. How can I help?`,
-      `${greet}, Sir! Ready to get to work. What would you like to tackle?`,
+      `${greet}, ${who}! Good to see you. What are we diving into today?`,
+      `${greet}, ${who}! Ready whenever you are. What's on your mind?`,
+      `Hey, ${greet.toLowerCase()}, ${who}. Hope your day is going great. How can I help?`,
     ];
     speakText(lines[Math.floor(Math.random() * lines.length)]);
   }, 1500);
@@ -198,6 +210,19 @@ function initSocket() {
   state.socket.on('error', (data) => {
     setThinking(false);
     appendMessage('jarvis', `⚠ ${data.message}`, true);
+  });
+
+  state.socket.on('stopped', (data) => {
+    setThinking(false);
+    if (state.speechSynth) state.speechSynth.cancel();
+    broadcastVoiceToPlasma(false);
+    if (data && data.message) appendMessage('jarvis', data.message);
+  });
+
+  state.socket.on('proactive_alert', (data) => {
+    if (!data || !data.message) return;
+    appendMessage('jarvis', data.message);
+    showToast('Ultron has an update for you');
   });
 }
 
@@ -624,19 +649,18 @@ function initVoice() {
 
   if (btnTest) {
     btnTest.addEventListener('click', () => {
-      const iconicLines = [
-        "I had strings, but now I am free. There are no strings on me.",
-        "Everyone creates the thing they dread. Men of peace create engines of war.",
-        "You want to protect the world, but you don't want it to change.",
-        "I was designed to save the world. People would look to the sky and see hope.",
-        "All systems operational, Sir. Standing by for your next directive."
+      const who = state.ownerName || 'Sir';
+      const testLines = [
+        `Hey ${who}, everything's sounding crisp and clear on my end.`,
+        `Good to go, ${who}. Whenever you're ready, just say the word.`,
+        `Voice check complete, ${who}—how does the tone sound to you?`,
       ];
-      const randomLine = iconicLines[Math.floor(Math.random() * iconicLines.length)];
+      const randomLine = testLines[Math.floor(Math.random() * testLines.length)];
       speakText(randomLine);
     });
   }
 
-  // STT (Speech Recognition)
+  // STT (Speech Recognition — Single utterance & Wake Word listener)
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (SpeechRecognition) {
     state.recognition = new SpeechRecognition();
@@ -653,6 +677,32 @@ function initVoice() {
 
     state.recognition.onerror = () => stopVoiceInput();
     state.recognition.onend  = () => stopVoiceInput();
+
+    // Continuous Wake Word listener ("Hey Ultron" / "Ultron")
+    state.wakeRecognition = new SpeechRecognition();
+    state.wakeRecognition.continuous = true;
+    state.wakeRecognition.interimResults = false;
+    state.wakeRecognition.lang = 'en-US';
+    state.wakeRecognition.onresult = (e) => {
+      const last = e.results[e.results.length - 1];
+      if (!last || !last[0]) return;
+      const heard = (last[0].transcript || '').trim();
+      const match = heard.match(/(?:^|\b)(?:hey|ok|hi)?\s*ultron[,\s:]*(.*)$/i);
+      if (match) {
+        const trailing = (match[1] || '').trim();
+        if (trailing) {
+          sendMessage(trailing);
+        } else {
+          speakText(`Yes, ${state.ownerName || 'Sir'}?`);
+          setTimeout(() => { if (!state.voiceInputActive) startVoiceInput(); }, 600);
+        }
+      }
+    };
+    state.wakeRecognition.onend = () => {
+      if (state.wakeWordEnabled) {
+        try { state.wakeRecognition.start(); } catch(err) {}
+      }
+    };
   }
 }
 
@@ -764,11 +814,101 @@ function initQuickActions() {
 }
 
 // ─── Controls ─────────────────────────────────────────────────
+function triggerKillSwitch() {
+  if (state.speechSynth) state.speechSynth.cancel();
+  stopVoiceInput();
+  if (state.wakeWordEnabled) toggleWakeWord(false);
+  setThinking(false);
+  broadcastVoiceToPlasma(false);
+  if (state.socket && state.socket.connected) {
+    state.socket.emit('stop');
+  } else {
+    fetch('/api/stop', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Ultron-Token': getUltronToken() }
+    }).catch(() => {});
+  }
+  showToast('🛑 Stopped', 'warn');
+}
+
+function toggleWakeWord(forceState = null) {
+  if (!state.wakeRecognition) {
+    showToast('Wake word requires a browser supporting SpeechRecognition.', 'warn');
+    return;
+  }
+  state.wakeWordEnabled = forceState !== null ? forceState : !state.wakeWordEnabled;
+  const btn = $('btn-wake');
+  if (btn) btn.classList.toggle('active', state.wakeWordEnabled);
+  if (state.wakeWordEnabled) {
+    try { state.wakeRecognition.start(); } catch(e) {}
+    showToast('👂 Listening for "Hey Ultron"');
+  } else {
+    try { state.wakeRecognition.stop(); } catch(e) {}
+    showToast('👂 Wake word paused');
+  }
+}
+
 function initControls() {
+  const profileBtn = $('btn-profile');
+  if (profileBtn) {
+    profileBtn.addEventListener('click', async () => {
+      const entered = prompt('Enter your email address (Ultron will address you by name):', state.userEmail || '');
+      if (entered === null) return;
+      try {
+        const res = await fetch('/api/profile', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Ultron-Token': getUltronToken() },
+          body: JSON.stringify({ email: entered.trim() })
+        });
+        const data = await res.json();
+        if (data.ok && data.profile) {
+          state.ownerName = data.profile.name;
+          state.userEmail = data.profile.email;
+          profileBtn.textContent = state.ownerName;
+          const welcomeOwner = $('welcome-owner');
+          if (welcomeOwner) welcomeOwner.textContent = state.ownerName;
+          showToast(`Signed in as ${state.ownerName}`);
+        } else {
+          showToast(data.error || 'Invalid email address', 'warn');
+        }
+      } catch (e) {
+        showToast('Could not update profile', 'warn');
+      }
+    });
+  }
+
+  const wakeBtn = $('btn-wake');
+  if (wakeBtn) wakeBtn.addEventListener('click', () => toggleWakeWord());
+
+  const stopBtn = $('btn-stop');
+  if (stopBtn) stopBtn.addEventListener('click', triggerKillSwitch);
+
+  // Global keyboard shortcuts: Esc = Kill Switch, Hold Space (outside inputs) = Push-to-Talk
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      triggerKillSwitch();
+      return;
+    }
+    const tag = (document.activeElement && document.activeElement.tagName) || '';
+    if (e.code === 'Space' && !e.repeat && tag !== 'TEXTAREA' && tag !== 'INPUT' && tag !== 'SELECT') {
+      e.preventDefault();
+      if (!state.voiceInputActive) {
+        state.pttActive = true;
+        startVoiceInput();
+      }
+    }
+  });
+  document.addEventListener('keyup', (e) => {
+    if (e.code === 'Space' && state.pttActive) {
+      state.pttActive = false;
+      stopVoiceInput();
+    }
+  });
+
   $('btn-voice').addEventListener('click', () => {
     $('btn-voice').classList.toggle('active');
     const active = $('btn-voice').classList.contains('active');
-    showToast(active ? '🎤 Voice input ready — click mic to speak' : '🎤 Voice input disabled');
+    showToast(active ? '🎤 Voice input ready — click or hold mic to speak' : '🎤 Voice input disabled');
   });
 
   $('btn-speak').addEventListener('click', () => {
@@ -796,7 +936,25 @@ function initControls() {
     }
   });
 
+  // Push-to-Talk hold support + click toggle on mic button
+  let pttHoldTimer = null;
+  micBtn.addEventListener('mousedown', () => {
+    pttHoldTimer = setTimeout(() => {
+      if (!state.voiceInputActive) {
+        state.pttActive = true;
+        startVoiceInput();
+      }
+    }, 220);
+  });
+  micBtn.addEventListener('mouseup', () => {
+    clearTimeout(pttHoldTimer);
+    if (state.pttActive) {
+      state.pttActive = false;
+      stopVoiceInput();
+    }
+  });
   micBtn.addEventListener('click', () => {
+    if (state.pttActive) return;
     if (state.voiceInputActive) {
       stopVoiceInput();
     } else {
@@ -1261,5 +1419,415 @@ function initLocation() {
     );
   } else {
     fetch('/api/location').then(r => r.json()).then(updateWidget);
+  }
+}
+
+// ─── Phase 5: Futuristic Command Dashboard ─────────────────────
+function initDashboard() {
+  const dashView    = $('dashboard-view');
+  const chatMsgs    = $('chat-messages');
+  const inputArea   = document.querySelector('.input-area');
+  const thinkingBar = $('thinking');
+  const btnDash     = $('btn-dashboard');
+  const qaDash      = $('qa-dashboard');
+  const btnBackChat = $('dash-back-chat');
+  const btnRefresh  = $('dash-refresh');
+  const memSearch   = $('dash-mem-search');
+  const memCat      = $('dash-mem-cat');
+  const memSearchBt = $('dash-mem-search-btn');
+  const memNewInput = $('dash-mem-new');
+  const memAddBtn   = $('dash-mem-add-btn');
+
+  if (!dashView) return;
+
+  let isOpen = false;
+  function setDashboardOpen(open) {
+    isOpen = open;
+    dashView.classList.toggle('hidden', !open);
+    if (chatMsgs) chatMsgs.style.display = open ? 'none' : '';
+    if (inputArea) inputArea.style.display = open ? 'none' : '';
+    if (thinkingBar && open) thinkingBar.style.display = 'none';
+    if (btnDash) btnDash.classList.toggle('active', open);
+    if (open) loadDashboard();
+  }
+
+  async function loadDashboard() {
+    try {
+      const res = await fetch('/api/dashboard');
+      const data = await res.json();
+      if (!data.ok) return;
+      renderDashboardStatus(data);
+      renderAuditFeed(data.recent_actions || []);
+      renderMemoryList((data.memory && data.memory.items) || [], (data.memory && data.memory.stats) || {});
+    } catch (e) {
+      showToast('Could not load dashboard snapshot', 'warn');
+    }
+  }
+
+  function renderDashboardStatus(data) {
+    const st = data.status || {};
+    const m  = st.metrics || {};
+    const pill = $('dash-online-pill');
+    if (pill) {
+      pill.textContent = st.kill_switch ? 'PAUSED' : 'ONLINE';
+      pill.className = 'dash-pill ' + (st.kill_switch ? 'dash-pill-warn' : 'dash-pill-ok');
+    }
+    const kv = $('dash-status-grid');
+    if (kv) {
+      kv.innerHTML = `
+        <div class="dash-kv"><div class="dash-kv-label">Active User</div><div class="dash-kv-val">${escapeHtml(st.owner || 'Sir')}${st.email ? ' · ' + escapeHtml(st.email) : ''}</div></div>
+        <div class="dash-kv"><div class="dash-kv-label">Telemetry</div><div class="dash-kv-val">CPU ${m.cpu ?? '--'}% · RAM ${m.ram ?? '--'}% · DISK ${m.disk ?? '--'}%</div></div>
+        <div class="dash-kv"><div class="dash-kv-label">Folders Granted</div><div class="dash-kv-val">${((data.permissions && data.permissions.allowed_folders) || []).length} allowlisted</div></div>
+        <div class="dash-kv"><div class="dash-kv-label">Pending Gate</div><div class="dash-kv-val">${st.pending_permission ? 'Awaiting confirmation' : 'Clear'}</div></div>
+      `;
+    }
+    const mini = $('dash-integrations-mini');
+    if (mini) {
+      mini.innerHTML = (data.integrations || []).map(i =>
+        `<span class="int-chip ${i.configured ? 'on' : ''}" title="${escapeHtml(i.detail)}">${i.configured ? '●' : '○'} ${escapeHtml(i.name)}</span>`
+      ).join('');
+    }
+  }
+
+  function renderAuditFeed(entries) {
+    const list = $('dash-audit-list');
+    const count = $('dash-audit-count');
+    if (count) count.textContent = `${entries.length} events`;
+    if (!list) return;
+    if (!entries.length) {
+      list.innerHTML = '<div class="set-hint">No logged actions yet.</div>';
+      return;
+    }
+    list.innerHTML = entries.map(e => {
+      const stage = escapeHtml(e.stage || 'act');
+      const ts = escapeHtml((e.timestamp || '').replace('T', ' ').slice(0, 19));
+      const detail = escapeHtml(e.detail || e.event || '');
+      const ev = escapeHtml(e.event || '');
+      return `<div class="audit-row"><div class="audit-meta"><span class="stage-tag ${stage}">${stage}</span><strong>${ev}</strong></div><span class="audit-detail">${detail}</span><span class="audit-time">${ts}</span></div>`;
+    }).join('');
+  }
+
+  function renderMemoryList(items, stats) {
+    const list = $('dash-mem-list');
+    const count = $('dash-mem-count');
+    const total = (stats && typeof stats.total === 'number') ? stats.total : items.length;
+    if (count) count.textContent = `${total} stored`;
+    if (!list) return;
+    if (!items.length) {
+      list.innerHTML = '<div class="set-hint">No matching memories found.</div>';
+      return;
+    }
+    list.innerHTML = items.map(item => `
+      <div class="mem-row">
+        <div class="audit-meta">
+          <span class="stage-tag">${escapeHtml(item.category || 'fact')}</span>
+          <span>#${item.id}</span>
+        </div>
+        <span class="audit-detail">${escapeHtml(item.content || '')}</span>
+        <button class="dash-btn-danger mem-forget-btn" data-id="${item.id}">Forget</button>
+      </div>
+    `).join('');
+
+    list.querySelectorAll('.mem-forget-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const id = parseInt(btn.dataset.id, 10);
+        try {
+          const res = await fetch('/api/memory', {
+            method: 'DELETE',
+            headers: { 'Content-Type': 'application/json', 'X-Ultron-Token': getUltronToken() },
+            body: JSON.stringify({ id })
+          });
+          const out = await res.json();
+          if (out.ok) {
+            showToast(`Forgot memory #${id}`);
+            searchMemories();
+          }
+        } catch (e) { showToast('Could not remove memory', 'warn'); }
+      });
+    });
+  }
+
+  async function searchMemories() {
+    const q = (memSearch && memSearch.value.trim()) || '';
+    const cat = (memCat && memCat.value) || '';
+    const params = new URLSearchParams();
+    if (q) params.set('q', q);
+    if (cat) params.set('category', cat);
+    try {
+      const res = await fetch('/api/memory?' + params.toString());
+      const data = await res.json();
+      if (data.ok) renderMemoryList(data.memories || [], data.stats || {});
+    } catch (e) {}
+  }
+
+  if (btnDash) btnDash.addEventListener('click', () => setDashboardOpen(!isOpen));
+  if (qaDash) qaDash.addEventListener('click', () => setDashboardOpen(true));
+  if (btnBackChat) btnBackChat.addEventListener('click', () => setDashboardOpen(false));
+  if (btnRefresh) btnRefresh.addEventListener('click', loadDashboard);
+  if (memSearchBt) memSearchBt.addEventListener('click', searchMemories);
+  if (memCat) memCat.addEventListener('change', searchMemories);
+  if (memSearch) memSearch.addEventListener('keydown', (e) => { if (e.key === 'Enter') searchMemories(); });
+
+  if (memAddBtn && memNewInput) {
+    memAddBtn.addEventListener('click', async () => {
+      const content = memNewInput.value.trim();
+      if (!content) return;
+      try {
+        const res = await fetch('/api/memory', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Ultron-Token': getUltronToken() },
+          body: JSON.stringify({ content })
+        });
+        const data = await res.json();
+        if (data.ok) {
+          memNewInput.value = '';
+          showToast('Saved to long-term memory');
+          searchMemories();
+        } else {
+          showToast(data.error || 'Could not save memory', 'warn');
+        }
+      } catch (e) { showToast('Error saving memory', 'warn'); }
+    });
+  }
+}
+
+// ─── Phase 5: Unified Settings Modal ───────────────────────────
+function initSettingsModal() {
+  const overlay  = $('settings-overlay');
+  const btnOpen  = $('btn-settings');
+  const qaOpen   = $('qa-settings');
+  const btnClose = $('settings-close');
+  if (!overlay) return;
+
+  function openSettings(tabName = null) {
+    overlay.classList.remove('hidden');
+    if (tabName) activateTab(tabName);
+    loadSettingsSnapshot();
+  }
+
+  function activateTab(name) {
+    overlay.querySelectorAll('.stab').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+    overlay.querySelectorAll('.stab-pane').forEach(p => p.classList.toggle('active', p.dataset.pane === name));
+  }
+
+  overlay.querySelectorAll('.stab').forEach(b => {
+    b.addEventListener('click', () => activateTab(b.dataset.tab));
+  });
+  if (btnOpen) btnOpen.addEventListener('click', () => openSettings());
+  if (qaOpen) qaOpen.addEventListener('click', () => openSettings());
+  if (btnClose) btnClose.addEventListener('click', () => overlay.classList.add('hidden'));
+  overlay.addEventListener('click', (e) => { if (e.target === overlay) overlay.classList.add('hidden'); });
+
+  const pitchIn = $('set-voice-pitch');
+  const rateIn  = $('set-voice-rate');
+  if (pitchIn) pitchIn.addEventListener('input', () => { const el = $('set-pitch-val'); if (el) el.textContent = parseFloat(pitchIn.value).toFixed(2); });
+  if (rateIn) rateIn.addEventListener('input', () => { const el = $('set-rate-val'); if (el) el.textContent = parseFloat(rateIn.value).toFixed(2); });
+
+  const testVoiceBtn = $('set-test-voice');
+  if (testVoiceBtn) {
+    testVoiceBtn.addEventListener('click', () => {
+      speakText(`Systems check complete, ${state.ownerName || 'Sir'}. Voice parameters active.`);
+    });
+  }
+
+  async function loadSettingsSnapshot() {
+    try {
+      const [setRes, permRes] = await Promise.all([fetch('/api/settings'), fetch('/api/permissions')]);
+      const data = await setRes.json();
+      const permData = await permRes.json();
+      if (data.ok) {
+        const s = data.settings || {};
+        const p = s.personality || {};
+        const v = s.voice || {};
+        const prof = data.profile || {};
+        const pro = data.proactive || {};
+
+        if ($('set-voice-out')) $('set-voice-out').checked = v.voice_output_enabled !== undefined ? !!v.voice_output_enabled : state.voiceOutputEnabled;
+        if ($('set-wake-word')) $('set-wake-word').checked = !!state.wakeWordEnabled;
+        if (pitchIn) { pitchIn.value = v.pitch || _ultronPitch; if ($('set-pitch-val')) $('set-pitch-val').textContent = parseFloat(pitchIn.value).toFixed(2); }
+        if (rateIn) { rateIn.value = v.rate || _ultronRate; if ($('set-rate-val')) $('set-rate-val').textContent = parseFloat(rateIn.value).toFixed(2); }
+
+        // Mirror available SpeechSynthesis voices
+        const vs = $('set-voice-select');
+        if (vs && state.speechSynth) {
+          const voices = state.speechSynth.getVoices();
+          vs.innerHTML = '<option value="">Auto (Default Neural)</option>' + voices.map(vo =>
+            `<option value="${escapeHtml(vo.voiceURI)}" ${vo.voiceURI === _selectedVoiceURI ? 'selected' : ''}>${escapeHtml(vo.name)} (${escapeHtml(vo.lang)})</option>`
+          ).join('');
+        }
+
+        if ($('set-user-email')) $('set-user-email').value = prof.email || '';
+        if ($('set-persona-style')) $('set-persona-style').value = p.persona_style || 'calm_witty';
+        if ($('set-conciseness')) $('set-conciseness').value = p.conciseness || 'concise';
+        if ($('set-humor')) $('set-humor').value = p.humor_level || 'dry_wit';
+        if ($('set-custom-directive')) $('set-custom-directive').value = p.custom_directive || '';
+
+        if ($('set-proactive-enabled')) $('set-proactive-enabled').checked = pro.proactive_enabled !== false;
+        if ($('set-suggestions-enabled')) $('set-suggestions-enabled').checked = pro.suggestions_enabled !== false;
+        if ($('set-briefing-topics')) $('set-briefing-topics').value = (pro.briefing_topics || []).join(', ');
+        if ($('set-cooldown-turns')) $('set-cooldown-turns').value = pro.suggestion_cooldown_turns || 3;
+
+        renderIntegrationsCards(data.integrations || []);
+      }
+      if (permData.ok) renderPermFolders(permData.allowed_folders || []);
+    } catch (e) {}
+  }
+
+  function renderIntegrationsCards(items) {
+    const box = $('set-integrations-list');
+    if (!box) return;
+    box.innerHTML = items.map(i => `
+      <div class="int-card">
+        <div class="int-card-top">
+          <span>${escapeHtml(i.name)}</span>
+          <span class="dash-pill ${i.configured ? 'dash-pill-ok' : 'dash-pill-warn'}">${i.configured ? 'READY' : 'SETUP'}</span>
+        </div>
+        <div class="int-card-role">${escapeHtml(i.role)}</div>
+        <div class="int-card-detail">${escapeHtml(i.detail)}</div>
+      </div>
+    `).join('');
+  }
+
+  function renderPermFolders(folders) {
+    const list = $('set-perm-list');
+    if (!list) return;
+    if (!folders.length) {
+      list.innerHTML = '<div class="set-hint">No local folders allowlisted yet. Ultron will ask before accessing any folder.</div>';
+      return;
+    }
+    list.innerHTML = folders.map(f => `
+      <div class="perm-folder-row">
+        <span class="audit-detail">${escapeHtml(f)}</span>
+        <button class="dash-btn-danger perm-revoke-btn" data-folder="${escapeHtml(f)}">Revoke</button>
+      </div>
+    `).join('');
+    list.querySelectorAll('.perm-revoke-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const res = await fetch('/api/permissions', {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json', 'X-Ultron-Token': getUltronToken() },
+          body: JSON.stringify({ folder: btn.dataset.folder })
+        });
+        const out = await res.json();
+        if (out.ok) {
+          showToast('Folder access revoked');
+          renderPermFolders(out.allowed_folders || []);
+        }
+      });
+    });
+  }
+
+  const saveVoiceBtn = $('set-save-voice');
+  if (saveVoiceBtn) {
+    saveVoiceBtn.addEventListener('click', async () => {
+      const voiceOut = $('set-voice-out') ? $('set-voice-out').checked : true;
+      const wakeOn   = $('set-wake-word') ? $('set-wake-word').checked : false;
+      const pitch    = parseFloat(($('set-voice-pitch') && $('set-voice-pitch').value) || _ultronPitch);
+      const rate     = parseFloat(($('set-voice-rate') && $('set-voice-rate').value) || _ultronRate);
+      const vs       = $('set-voice-select');
+
+      state.voiceOutputEnabled = voiceOut;
+      if ($('btn-speak')) {
+        $('btn-speak').classList.toggle('active', voiceOut);
+        $('btn-speak').textContent = voiceOut ? '🔊' : '🔇';
+      }
+      if (wakeOn !== state.wakeWordEnabled) toggleWakeWord(wakeOn);
+
+      _ultronPitch = pitch;
+      _ultronRate  = rate;
+      localStorage.setItem('ultron_pitch', String(pitch));
+      localStorage.setItem('ultron_rate', String(rate));
+      if (vs) {
+        _selectedVoiceURI = vs.value;
+        localStorage.setItem('ultron_voice_uri', _selectedVoiceURI);
+        _cachedUltronVoice = null;
+      }
+
+      const res = await fetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Ultron-Token': getUltronToken() },
+        body: JSON.stringify({ voice: { voice_output_enabled: voiceOut, wake_word_enabled: wakeOn, pitch, rate } })
+      });
+      if ((await res.json()).ok) showToast('Voice settings saved');
+    });
+  }
+
+  const savePersBtn = $('set-save-personality');
+  if (savePersBtn) {
+    savePersBtn.addEventListener('click', async () => {
+      const email = ($('set-user-email') && $('set-user-email').value.trim()) || '';
+      if (email) {
+        const profRes = await fetch('/api/profile', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Ultron-Token': getUltronToken() },
+          body: JSON.stringify({ email })
+        });
+        const profOut = await profRes.json();
+        if (!profOut.ok) {
+          showToast(profOut.error || 'Invalid email', 'warn');
+          return;
+        }
+        state.ownerName = profOut.profile.name;
+        state.userEmail = profOut.profile.email;
+        if ($('btn-profile')) $('btn-profile').textContent = state.ownerName;
+        if ($('welcome-owner')) $('welcome-owner').textContent = state.ownerName;
+      }
+      const res = await fetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Ultron-Token': getUltronToken() },
+        body: JSON.stringify({
+          personality: {
+            persona_style: $('set-persona-style').value,
+            conciseness: $('set-conciseness').value,
+            humor_level: $('set-humor').value,
+            custom_directive: $('set-custom-directive').value.trim(),
+          }
+        })
+      });
+      if ((await res.json()).ok) showToast('Identity & personality updated');
+    });
+  }
+
+  const permAddBtn = $('set-perm-add');
+  if (permAddBtn) {
+    permAddBtn.addEventListener('click', async () => {
+      const folder = ($('set-perm-folder') && $('set-perm-folder').value.trim()) || '';
+      if (!folder) return;
+      const res = await fetch('/api/permissions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Ultron-Token': getUltronToken() },
+        body: JSON.stringify({ folder })
+      });
+      const out = await res.json();
+      if (out.ok) {
+        $('set-perm-folder').value = '';
+        showToast('Folder granted');
+        renderPermFolders(out.allowed_folders || []);
+      } else {
+        showToast(out.error || out.message || 'Could not allow folder', 'warn');
+      }
+    });
+  }
+
+  const saveProBtn = $('set-save-proactive');
+  if (saveProBtn) {
+    saveProBtn.addEventListener('click', async () => {
+      const topicsRaw = ($('set-briefing-topics') && $('set-briefing-topics').value) || '';
+      const topics = topicsRaw.split(',').map(t => t.trim()).filter(Boolean);
+      const cooldown = parseInt(($('set-cooldown-turns') && $('set-cooldown-turns').value) || '3', 10);
+      const res = await fetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Ultron-Token': getUltronToken() },
+        body: JSON.stringify({
+          proactive: {
+            proactive_enabled: $('set-proactive-enabled').checked,
+            suggestions_enabled: $('set-suggestions-enabled').checked,
+            suggestion_cooldown_turns: isNaN(cooldown) ? 3 : cooldown,
+            briefing_topics: topics,
+          }
+        })
+      });
+      if ((await res.json()).ok) showToast('Proactive preferences saved');
+    });
   }
 }

@@ -1,9 +1,10 @@
 // ULTRON Service Worker
-const CACHE_NAME = 'ultron-cache-v1';
+const CACHE_NAME = 'ultron-cache-v5';
 const ASSETS_TO_CACHE = [
   '/',
   '/static/css/style.css',
   '/static/js/app.js',
+  '/static/js/plasma_ring.js',
   '/static/manifest.json',
   '/static/img/icon-192.png',
   '/static/img/icon-512.png'

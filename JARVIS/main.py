@@ -106,7 +106,8 @@ def main():
         import core.config as cfg
         cfg.WEB_PORT = args.port
 
-    from core.config import WEB_HOST, WEB_PORT, JARVIS_NAME, OWNER_NAME
+    from core.config import WEB_HOST, WEB_PORT, JARVIS_NAME
+    from core.identity import get_active_user_name
     from core.brain import JarvisBrain
     from core.voice import VoiceEngine
     from core.dispatcher import Dispatcher
@@ -137,8 +138,8 @@ def main():
 
     dispatcher = Dispatcher(brain, on_reminder=lambda msg, dt: (
         print(f"\n⏰ REMINDER: {msg}"),
-        voice.speak(f"Reminder, {OWNER_NAME}: {msg}") if voice else None
-    ))
+        voice.speak(f"Reminder, {get_active_user_name()}: {msg}") if voice else None
+    ), voice=voice)
 
     # ── Mode Selection ──────────────────────────────────────────
     run_cli = not args.web   # CLI enabled unless --web only
