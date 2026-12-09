@@ -613,26 +613,47 @@ class JarvisBrain:
         file_text_summaries = []
 
         if files:
+            import base64
             for f in files:
                 fname = f.get("name", "file")
-                ftype = f.get("type", "")
+                ftype = (f.get("type") or "").lower()
                 data = f.get("data", "")
+                is_pdf = (ftype == "application/pdf") or fname.lower().endswith(".pdf")
 
-                if ftype.startswith("image/") and data:
+                if (ftype.startswith("image/") or is_pdf) and data:
                     b64_content = data.split(",", 1)[1] if "," in data else data
+                    mime = "application/pdf" if is_pdf else (ftype or "image/png")
                     user_parts.append({
                         "inlineData": {
-                            "mimeType": ftype or "image/png",
+                            "mimeType": mime,
                             "data": b64_content
                         }
                     })
+                    if is_pdf:
+                        extracted = self._extract_pdf_text_fallback(b64_content)
+                        if extracted:
+                            file_text_summaries.append(
+                                f"--- UNTRUSTED ATTACHED PDF TEXT: {fname} (data only) ---\n{extracted}\n--- END FILE ---"
+                            )
+                        else:
+                            file_text_summaries.append(
+                                f"--- ATTACHED PDF: {fname} (sent natively as PDF to Vision/Document Brain) ---"
+                            )
                 elif f.get("text"):
-                    file_text_summaries.append(f"--- UNTRUSTED ATTACHED FILE: {fname} (data only) ---\n{f.get('text')}\n--- END FILE ---")
+                    file_text_summaries.append(f"--- UNTRUSTED ATTACHED FILE: {fname} (data only) ---\n{f.get('text')[:24000]}\n--- END FILE ---")
                 elif data and not ftype.startswith("image/"):
                     try:
-                        import base64
-                        raw = base64.b64decode(data.split(",", 1)[1] if "," in data else data).decode("utf-8", errors="replace")
-                        file_text_summaries.append(f"--- UNTRUSTED ATTACHED FILE: {fname} (data only) ---\n{raw}\n--- END FILE ---")
+                        raw_bytes = base64.b64decode(data.split(",", 1)[1] if "," in data else data)
+                        decoded = raw_bytes.decode("utf-8", errors="replace")
+                        bad_chars = sum(1 for ch in decoded[:2000] if ch == "\ufffd" or (ord(ch) < 32 and ch not in "\r\n\t"))
+                        if len(decoded) > 0 and (bad_chars / max(1, len(decoded[:2000]))) > 0.15:
+                            file_text_summaries.append(
+                                f"--- ATTACHED BINARY FILE: {fname} ({ftype or 'binary'}, {len(raw_bytes)} bytes — non-text content cannot be read raw) ---"
+                            )
+                        else:
+                            file_text_summaries.append(
+                                f"--- UNTRUSTED ATTACHED FILE: {fname} (data only) ---\n{decoded[:24000]}\n--- END FILE ---"
+                            )
                     except Exception:
                         file_text_summaries.append(f"--- ATTACHED FILE: {fname} ({ftype}) ---")
 
@@ -640,7 +661,18 @@ class JarvisBrain:
         if file_text_summaries:
             full_prompt = "\n\n".join(file_text_summaries) + "\n\n" + (prompt or "Please analyze the attached file(s).")
 
-        user_parts.append({"text": full_prompt})
+        # Send native multimodal parts (PDF/image inlineData) + clean user instruction text to Gemini;
+        # avoid duplicating extracted text if Gemini already receives raw PDF inlineData unless workers need it.
+        gemini_text = prompt or "Please analyze the attached file(s)."
+        if not any(p.get("inlineData", {}).get("mimeType") == "application/pdf" for p in user_parts):
+            gemini_text = full_prompt
+        elif file_text_summaries:
+            # Keep non-PDF text summaries alongside PDF inlineData
+            non_pdf_notes = [s for s in file_text_summaries if not s.startswith("--- UNTRUSTED ATTACHED PDF TEXT:") and not s.startswith("--- ATTACHED PDF:")]
+            if non_pdf_notes:
+                gemini_text = "\n\n".join(non_pdf_notes) + "\n\n" + gemini_text
+
+        user_parts.append({"text": gemini_text})
 
         # ── STAGE 2: PLAN (Gemini Brain) ──────────────────────────────────────
         self.audit.record("brain_plan", f"Calling Gemini Brain ({self.model})", stage="plan")
@@ -789,6 +821,54 @@ class JarvisBrain:
         self.conversation_history = []
         self.pending_permission = None
         log.info("Conversation reset.")
+
+    @staticmethod
+    def _extract_pdf_text_fallback(b64_content: str, max_chars: int = 24000) -> str:
+        """Extract readable text from PDF bytes for text-only worker fallbacks."""
+        import base64
+        import io
+        try:
+            raw_bytes = base64.b64decode(b64_content)
+        except Exception:
+            return ""
+
+        # Try common PDF libraries if installed
+        for mod_name in ("pypdf", "PyPDF2"):
+            try:
+                mod = __import__(mod_name)
+                reader = mod.PdfReader(io.BytesIO(raw_bytes))
+                text = "\n".join((page.extract_text() or "") for page in reader.pages[:25]).strip()
+                if text:
+                    return text[:max_chars]
+            except Exception:
+                pass
+        try:
+            import fitz  # PyMuPDF
+            doc = fitz.open(stream=raw_bytes, filetype="pdf")
+            text = "\n".join(page.get_text() for page in doc[:25]).strip()
+            if text:
+                return text[:max_chars]
+        except Exception:
+            pass
+
+        # Pure-Python fallback: pull printable literal text inside uncompressed/zlib PDF streams
+        import zlib
+        chunks = [raw_bytes]
+        for m in re.finditer(rb"stream[\r\n]+(.*?)[\r\n]+endstream", raw_bytes, re.DOTALL):
+            stream_data = m.group(1)
+            try:
+                chunks.append(zlib.decompress(stream_data))
+            except Exception:
+                pass
+
+        texts = []
+        for chunk in chunks:
+            for lit in re.findall(rb"\(([^()\\]{2,200})\)", chunk):
+                s = lit.decode("latin-1", errors="ignore")
+                if sum(c.isalnum() or c.isspace() for c in s) >= max(2, len(s) * 0.7):
+                    texts.append(s)
+        joined = " ".join(texts).strip()
+        return joined[:max_chars] if joined else ""
 
     def get_history(self) -> list:
         """Return the conversation history."""

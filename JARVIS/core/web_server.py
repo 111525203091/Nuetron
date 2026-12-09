@@ -126,6 +126,7 @@ app = Flask(
     static_folder=str(_WEB_DIR / "static")
 )
 app.config["SECRET_KEY"] = ULTRON_SECURITY_TOKEN
+app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
 
 # ─── CORS & WebSocket Protection ──────────────────────────────────────────────
 # Permitted local origin domains
@@ -135,7 +136,20 @@ _ALLOWED_ORIGINS = [
     f"http://{WEB_HOST}:{WEB_PORT}",
 ]
 CORS(app, origins=_ALLOWED_ORIGINS, supports_credentials=True)
-socketio = SocketIO(app, cors_allowed_origins=_ALLOWED_ORIGINS, async_mode="threading")
+socketio = SocketIO(
+    app,
+    cors_allowed_origins=_ALLOWED_ORIGINS,
+    async_mode="threading",
+    max_http_buffer_size=25 * 1024 * 1024,
+)
+
+
+@app.after_request
+def add_no_cache_headers(response):
+    """Prevent stale HUD HTML/JS/CSS caching across PWA and Edge app launches."""
+    if response.mimetype in ("text/html", "application/javascript", "text/css"):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    return response
 
 
 def init_web(brain: JarvisBrain, dispatcher: Dispatcher, voice=None):
@@ -229,6 +243,7 @@ def status():
     metrics = SystemSkills.get_system_metrics()
     return jsonify({
         "online": True,
+        "phase": 5,
         "name": JARVIS_NAME,
         "owner": profile["name"],
         "email": profile["email"],

@@ -1,5 +1,5 @@
 // ULTRON Service Worker
-const CACHE_NAME = 'ultron-cache-v5';
+const CACHE_NAME = 'ultron-cache-v6';
 const ASSETS_TO_CACHE = [
   '/',
   '/static/css/style.css',
